@@ -1,0 +1,476 @@
+diff --git a/base/core/core_test.go b/apex/core/core_test.go
+index ba5ea6c..09d4557 100644
+--- a/base/core/core_test.go
++++ b/apex/core/core_test.go
+@@ -73,30 +73,7 @@ func TestRejectInvalidRequestsAndUnsupportedSources(t *testing.T) {
+ 	call(t, engine, Request{Action: "unknown", Source: "hongguo"}, false)
+ }
+ 
+-// 未确认搜索协议的源应明确拒绝，不得向目录接口发请求或返回假搜索结果。
+-func TestBrowseOnlySourcesRejectSearchWithoutNetwork(t *testing.T) {
+-	transport := &testTransport{}
+-	engine := newTestEngine(t, transport)
+-	for _, source := range []string{"huangguoai", "yaguo", "xingguo"} {
+-		input, err := json.Marshal(Request{Action: "catalog", Source: source, Query: "目标剧", Page: 1})
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		var result struct {
+-			OK    bool   `json:"ok"`
+-			Error string `json:"error"`
+-		}
+-		if err = json.Unmarshal(engine.Handle(input), &result); err != nil {
+-			t.Fatal(err)
+-		}
+-		if result.OK || !strings.Contains(result.Error, "暂不支持搜索") {
+-			t.Fatalf("%s accepted unsupported search: %+v", source, result)
+-		}
+-	}
+-	if len(transport.requests) != 0 {
+-		t.Fatal("unsupported search made a catalog request")
+-	}
+-}
++// 各源搜索请求和空结果行为见 apex_test.go。
+ 
+ // 接受上游已验证的两条 CDN 线路，同时拒绝相似域名、用户凭据和异常端口。
+ func TestYaguoMediaAcceptsVerifiedCDNsOnly(t *testing.T) {
+diff --git a/base/core/discovery.go b/apex/core/discovery.go
+index 9b09670..3581c67 100644
+--- a/base/core/discovery.go
++++ b/apex/core/discovery.go
+@@ -63,6 +63,7 @@ type ShortRankTab struct {
+ 
+ // ShortRankEntry 同时承载作品行和演员行，不用投票人数代替热度。
+ type ShortRankEntry struct {
++	ActorID string   `json:"actorId,omitempty"`
+ 	Intro   string   `json:"intro,omitempty"`
+ 	Details []string `json:"details,omitempty"`
+ 	Rank    int      `json:"rank"`
+diff --git a/base/core/engine.go b/apex/core/engine.go
+index 8f21021..a3e8837 100644
+--- a/base/core/engine.go
++++ b/apex/core/engine.go
+@@ -30,6 +30,7 @@ func New(client *http.Client) *Engine {
+ 		"huangju":    &huangju{client: client, cache: newDetailCache()},
+ 		"huangguoai": &huangguoai{client: client, cache: newDetailCache()},
+ 		"yaguo":      &yaguo{client: client},
++		"bili":       &bili{client: client, cache: newDetailCache()},
+ 		"xingguo":    &xingguo{client: client, cache: newDetailCache()},
+ 	}}
+ }
+@@ -128,7 +129,7 @@ func (engine *Engine) initialize(directory string) []byte {
+ 		Verification string   `json:"verification"`
+ 		RuntimeABI   int      `json:"runtimeABI"`
+ 		Capabilities []string `json:"capabilities"`
+-	}{"ordinary-0.6.18", names, "live-verified", 1, []string{"hongguo-bytevc2", "hongguo-danmaku", "hongguo-apex-catalog", "hongguo-series-seasons", "hongguo-public-fallback", "hongguo-remote-signer"}}, nil)
++	}{apexVersion, names, "signed-bundle", 1, []string{"hongguo-bytevc2", "hongguo-danmaku", "hongguo-apex-catalog", "hongguo-series-seasons", "hongguo-public-fallback"}}, nil)
+ }
+ 
+ // 各动作的结果类型不同，只在 JSON 编码边界使用 any，内部业务均使用明确结构。
+diff --git a/base/core/heguo.go b/apex/core/heguo.go
+index 34c25ba..4c10f53 100644
+--- a/base/core/heguo.go
++++ b/apex/core/heguo.go
+@@ -1,16 +1,14 @@
+ package core
+ 
+ import (
+-	"bytes"
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"net/http"
+ 	"net/url"
++	"regexp"
+ 	"strconv"
+ 	"strings"
+-
+-	"golang.org/x/net/html"
+ )
+ 
+ // 河果（河马剧场）：站点是 Next.js，页面自带 __NEXT_DATA__ 数据块，
+@@ -99,34 +97,16 @@ type heguoSearchResult struct {
+ 
+ // nextDataBlock 取出 Next.js 注入的 __NEXT_DATA__ JSON，不执行任何脚本。
+ func nextDataBlock(body []byte) ([]byte, error) {
+-	tokens := html.NewTokenizer(bytes.NewReader(body))
+-	for {
+-		switch tokens.Next() {
+-		case html.ErrorToken:
+-			return nil, errors.New("河果页面结构无法解析")
+-		case html.StartTagToken:
+-			token := tokens.Token()
+-			if token.Data != "script" {
+-				continue
+-			}
+-			matched := false
+-			for _, attribute := range token.Attr {
+-				if attribute.Key == "id" && attribute.Val == "__NEXT_DATA__" {
+-					matched = true
+-					break
+-				}
+-			}
+-			if !matched {
+-				continue
+-			}
+-			if tokens.Next() != html.TextToken {
+-				return nil, errors.New("河果页面缺少数据块")
+-			}
+-			return tokens.Text(), nil
+-		}
++	// 仅提取站点的 JSON 脚本，独立构建使用 Go 标准库，不引入 HTML 运行环境。
++	match := nextDataScript.FindSubmatch(body)
++	if len(match) != 2 || !json.Valid(match[1]) {
++		return nil, errors.New("河果页面数据块无效")
+ 	}
++	return match[1], nil
+ }
+ 
++var nextDataScript = regexp.MustCompile(`(?is)<script\b[^>]*\sid\s*=\s*["']__NEXT_DATA__["'][^>]*>([^<]*)</script\s*>`)
++
+ func (source *heguo) loadPage(ctx context.Context, address string, target any) error {
+ 	body, err := readHTTPHeaders(ctx, source.client, address, heguoReferer,
+ 		map[string]string{"User-Agent": heguoAgent, "Accept-Language": "zh-CN,zh;q=0.9"})
+diff --git a/base/core/hongguo.go b/apex/core/hongguo.go
+index 232c155..1a14ff5 100644
+--- a/base/core/hongguo.go
++++ b/apex/core/hongguo.go
+@@ -382,7 +382,7 @@ func (source *hongguo) fetchDetail(ctx context.Context, id string, sid string) (
+ 			title = fmt.Sprintf("第%d集", number)
+ 		}
+ 		result.Chapters = append(result.Chapters, Chapter{
+-			ID: id + ":" + vid, Source: "hongguo", Title: title,
++			ID: id + ":" + vid, Source: "hongguo", Title: title, Playable: &episode.Playable,
+ 			VideoURL: "hongguo://" + vid, CurrentEpisode: number,
+ 		})
+ 	}
+@@ -436,7 +436,7 @@ func (source *hongguo) prepare(ctx context.Context, request Request) (Playback,
+ 	if err != nil {
+ 		return result, fmt.Errorf("读取分集目录失败：%w", err)
+ 	}
+-	if selected.ID == "" || (request.Index > 0 && request.Index != selected.CurrentEpisode) {
++	if selected.ID == "" || (selected.Playable != nil && !*selected.Playable) || (request.Index > 0 && request.Index != selected.CurrentEpisode) {
+ 		return result, errors.New("分集不属于所选剧集或顺序不匹配")
+ 	}
+ 	vid := strings.TrimPrefix(selected.ID, request.Drama.ID+":")
+@@ -502,6 +502,9 @@ func (source *hongguo) prepare(ctx context.Context, request Request) (Playback,
+ 	// hongguostudio.com 都被拒，不带 Referer 返回 206），所以这里不给播放器
+ 	// 附加任何请求头，让它使用自身默认值。
+ 	result.Headers = hongguoMediaHeaders()
++	result.ExpiresAt = playback.ExpiresAt
++	result.DurationSeconds = playback.DurationSeconds
++	result.Streams = apexStreams(playback, stream, request.AllowBytevc2)
+ 	// 复用已有 SDK 解包服务端随本集返回的材料，密钥只交给播放器，不写入 URL 或日志。
+ 	if playback.Protected || stream.Protected {
+ 		key, keyErr := sdk.ContentKey(playback)
+diff --git a/base/core/hongguo_apex.go b/apex/core/hongguo_apex.go
+index 640866e..80b9746 100644
+--- a/base/core/hongguo_apex.go
++++ b/apex/core/hongguo_apex.go
+@@ -246,7 +246,7 @@ func shortRankPage(page *model.ShortRanking) ShortRankPage {
+ 			drama = Drama{}
+ 		}
+ 		result.Entries = append(result.Entries, ShortRankEntry{
+-			Rank: position, Score: item.Score, Actor: item.Actor,
++			Rank: position, Score: item.Score, Actor: item.Actor, ActorID: item.ActorID,
+ 			Intro: item.Intro, Details: item.Details,
+ 			Avatar: hongguoCover(item.AvatarURL), Drama: drama,
+ 		})
+diff --git a/base/core/hongguo_extra.go b/apex/core/hongguo_extra.go
+index 33e63c7..b4953df 100644
+--- a/base/core/hongguo_extra.go
++++ b/apex/core/hongguo_extra.go
+@@ -30,7 +30,7 @@ var hongguoExtraActions = map[string]bool{
+ 	"seasons": true, "album": true, "seriesBatch": true,
+ 	"danmaku":      true,
+ 	"discoverFeed": true, "searchPage": true, "shortRank": true,
+-	"filterPage": true, "newReleases": true,
++	"filterPage": true, "newReleases": true, "categorySeries": true,
+ }
+ 
+ func (source *hongguo) extra(ctx context.Context, action string, request Request) (any, error) {
+@@ -49,6 +49,16 @@ func (source *hongguo) extra(ctx context.Context, action string, request Request
+ 		return nil, err
+ 	}
+ 	switch action {
++	case "categorySeries":
++		id, err := extraID(request.ID)
++		if err != nil {
++			return nil, err
++		}
++		page, err := client.CategoryLanding(ctx, id, sdk.LandingOptions{})
++		if err != nil {
++			return nil, hongguoError(err)
++		}
++		return summariesPage(page.Items, "", false), nil
+ 	case "discoverFeed":
+ 		return source.discoverFeed(ctx, client, request)
+ 	case "searchPage":
+diff --git a/base/core/hongguo_signer_config.go b/apex/core/hongguo_signer_config.go
+index 7998d3f..302a852 100644
+--- a/base/core/hongguo_signer_config.go
++++ b/apex/core/hongguo_signer_config.go
+@@ -68,7 +68,7 @@ func validateHongguoSignerConfig(config hongguoSignerConfig) (hongguoSignerConfi
+ 	return config, nil
+ }
+ 
+-// signerLocked 由持有 source.mutex 的调用者加载；新安装默认使用自管线上入口。
++// signerLocked 由持有 source.mutex 的调用者加载；本项目默认由设备本地执行，不连接参考项目的签名服务。
+ func (source *hongguo) signerLocked() (*hongguoRemoteSigner, error) {
+ 	if source.remoteSigner != nil {
+ 		return source.remoteSigner, nil
+@@ -80,7 +80,7 @@ func (source *hongguo) signerLocked() (*hongguoRemoteSigner, error) {
+ 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+ 		return nil, errors.New("请求签名服务配置读取失败")
+ 	}
+-	config := hongguoSignerConfig{Enabled: true, Endpoint: hongguoBuiltinSignerEndpoint}
++	config := hongguoSignerConfig{}
+ 	if err == nil && (len(raw) > 8192 || json.Unmarshal(raw, &config) != nil) {
+ 		return nil, errors.New("请求签名服务配置损坏，请重新保存或关闭")
+ 	}
+diff --git a/base/core/hongguo_signer_test.go b/apex/core/hongguo_signer_test.go
+index 84f3583..2435a63 100644
+--- a/base/core/hongguo_signer_test.go
++++ b/apex/core/hongguo_signer_test.go
+@@ -275,13 +275,13 @@ func TestSignerConfigurationPersistenceAndCredentialIsolation(t *testing.T) {
+ 	}
+ }
+ 
+-func TestBuiltinSignerDefaultAndExplicitDisableSurviveRestart(t *testing.T) {
++func TestApexLocalSigningDefaultAndExplicitDisableSurviveRestart(t *testing.T) {
+ 	engine := New(&http.Client{Transport: &signerTestNetwork{}})
+ 	call(t, engine, Request{Action: "initialize", Directory: t.TempDir()}, true)
+ 	source := engine.sources["hongguo"].(*hongguo)
+ 	state, err := source.signerSettings()
+-	if err != nil || !state.Enabled || state.HasToken || state.Endpoint != hongguoBuiltinSignerEndpoint {
+-		t.Fatal("missing config should select the built-in service without a client secret")
++	if err != nil || state.Enabled || state.HasToken || state.Endpoint != "" {
++		t.Fatal("new installs must not contact the external signing service")
+ 	}
+ 	if _, err = source.configureSigner(t.Context(), &hongguoSignerConfig{}); err != nil {
+ 		t.Fatal(err)
+diff --git a/base/core/huangguoai.go b/apex/core/huangguoai.go
+index 6e8efa6..6acef0e 100644
+--- a/base/core/huangguoai.go
++++ b/apex/core/huangguoai.go
+@@ -19,7 +19,12 @@ const (
+ )
+ 
+ var huangguoaiCategoryList = []Category{
+-	{"", "全部"}, {"ai-duanju", "AI 短剧"}, {"ai-manju", "AI 漫剧"},
++	{"", "全库热门"}, {"new", "最新上架"}, {"original", "黄果原创"},
++	{"ai-duanju", "AI 短剧"}, {"ai-manju", "AI 漫剧"},
++	{"都市", "都市"}, {"穿越", "穿越"}, {"逆袭", "逆袭"}, {"重生", "重生"},
++	{"系统", "系统"}, {"古风", "古风"}, {"玄幻", "玄幻"}, {"奇幻", "奇幻"},
++	{"甜宠", "甜宠"}, {"悬疑", "悬疑"}, {"职场", "职场"}, {"乡村", "乡村"},
++	{"脑洞", "脑洞"}, {"超能力", "超能力"}, {"复仇", "复仇"}, {"武侠", "武侠"},
+ }
+ 
+ type huangguoai struct {
+@@ -119,21 +124,14 @@ func (source *huangguoai) catalog(ctx context.Context, request Request) (Catalog
+ 	if category != "" && !huangguoaiCategoryKnown(category) {
+ 		return result, errors.New("不支持的黄果AI 分类")
+ 	}
+-	// 未确认上游搜索协议，明确报错，不能返回与关键词无关的目录。
+-	if keyword := strings.TrimSpace(request.Query); keyword != "" {
+-		return result, errors.New("该源暂不支持搜索，请使用分类浏览")
+-	}
+-	slug := category
+-	if slug == "" {
+-		slug = "ai-duanju"
+-	}
+-	query := url.Values{"sort": {"hot"}, "page": {strconv.Itoa(page)}, "size": {"24"}}
+-	data, err := source.fetch(ctx, "/api/videos/category/"+url.PathEscape(slug)+"?"+query.Encode(), nil)
++	// 全库、分类和标签使用各自的分页接口，关键词不附加分类条件。
++	path, query := huangguoListing(category, strings.TrimSpace(request.Query), page)
++	data, err := source.fetch(ctx, path+"?"+query.Encode(), nil)
+ 	if err != nil {
+ 		return result, err
+ 	}
+ 	var payload huangguoaiCategoryPage
+-	if json.Unmarshal(data, &payload) != nil {
++	if json.Unmarshal(data, &payload) != nil || payload.Items == nil {
+ 		return result, errors.New("黄果AI 目录格式无效")
+ 	}
+ 	seen := make(map[string]bool)
+@@ -148,7 +146,7 @@ func (source *huangguoai) catalog(ctx context.Context, request Request) (Catalog
+ 		result.HasMore = page < pages
+ 		result.Total = payload.Pagination.Total.integer()
+ 	} else {
+-		result.HasMore = len(result.Items) > 0
++		result.HasMore = len(payload.Items) >= 36
+ 	}
+ 	return result, nil
+ }
+diff --git a/base/core/huangju.go b/apex/core/huangju.go
+index 8066c8e..9d1efa6 100644
+--- a/base/core/huangju.go
++++ b/apex/core/huangju.go
+@@ -277,7 +277,7 @@ func (source *huangju) detail(ctx context.Context, id string) (Detail, error) {
+ 			title = "第" + strconv.Itoa(number) + "集"
+ 		}
+ 		result.Chapters = append(result.Chapters, Chapter{
+-			ID: id + ":" + episodeID, Source: "huangju", Title: title,
++			ID: id + ":" + episodeID, Source: "huangju", Title: title, Playable: episode.Playable,
+ 			VideoURL: huangjuPlayScheme + episodeID, CurrentEpisode: number,
+ 		})
+ 	}
+@@ -300,7 +300,7 @@ func (source *huangju) prepare(ctx context.Context, request Request) (Playback,
+ 			break
+ 		}
+ 	}
+-	if selected == nil || (request.Index > 0 && request.Index != selected.CurrentEpisode) {
++	if selected == nil || (selected.Playable != nil && !*selected.Playable) || (request.Index > 0 && request.Index != selected.CurrentEpisode) {
+ 		return result, errors.New("分集不属于所选剧集或顺序不匹配")
+ 	}
+ 	episodeID := strings.TrimPrefix(selected.VideoURL, huangjuPlayScheme)
+diff --git a/base/core/protocol.go b/apex/core/protocol.go
+index 5078913..1ec2e17 100644
+--- a/base/core/protocol.go
++++ b/apex/core/protocol.go
+@@ -2,6 +2,8 @@
+ // 作者：SHIXIAOYANG，日期：2026/10/15。
+ package core
+ 
++import "juhe/ordinarycore/hongguo/sdk/model"
++
+ // Request 是 Flutter 与原生核心之间的业务请求。
+ type Request struct {
+ 	Action    string  `json:"action"`
+@@ -78,6 +80,7 @@ type Drama struct {
+ 
+ // Chapter 保存稳定分集标识，播放地址在解析动作中重新获取。
+ type Chapter struct {
++	Playable       *bool  `json:"playable,omitempty"`
+ 	ID             string `json:"id"`
+ 	Source         string `json:"source"`
+ 	Title          string `json:"title"`
+@@ -104,10 +107,13 @@ type Detail struct {
+ 
+ // Playback 只供本次本机播放使用，不进入收藏或历史记录。
+ type Playback struct {
+-	URL           string            `json:"url"`
+-	AudioURL      string            `json:"audioUrl,omitempty"`
+-	Headers       map[string]string `json:"headers"`
+-	DecryptionKey string            `json:"decryptionKey,omitempty"`
+-	Session       string            `json:"session"`
+-	Sequence      int64             `json:"sequence"`
++	Streams         []model.Stream    `json:"streams,omitempty"`
++	ExpiresAt       int64             `json:"expiresAt,omitempty"`
++	DurationSeconds int               `json:"durationSeconds,omitempty"`
++	URL             string            `json:"url"`
++	AudioURL        string            `json:"audioUrl,omitempty"`
++	Headers         map[string]string `json:"headers"`
++	DecryptionKey   string            `json:"decryptionKey,omitempty"`
++	Session         string            `json:"session"`
++	Sequence        int64             `json:"sequence"`
+ }
+diff --git a/base/core/xingguo.go b/apex/core/xingguo.go
+index c69b77b..1606e8a 100644
+--- a/base/core/xingguo.go
++++ b/apex/core/xingguo.go
+@@ -17,8 +17,8 @@ import (
+ //	详情：GET /novel-api/basedata/book/getChapterList?<公共参数>&bookId=<剧集号>
+ const (
+ 	xingguoHost     = "read.api.duodutek.com"
+-	xingguoBase     = "http://read.api.duodutek.com"
+-	xingguoReferer  = "http://read.api.duodutek.com/"
++	xingguoBase     = "https://read.api.duodutek.com"
++	xingguoReferer  = "https://read.api.duodutek.com/"
+ 	xingguoAgent    = "okhttp/5.1.0"
+ 	xingguoPageSize = 10
+ 
+@@ -106,10 +106,6 @@ func (source *xingguo) fetch(ctx context.Context, path string, query url.Values)
+ }
+ 
+ func (source *xingguo) catalog(ctx context.Context, request Request) (Catalog, error) {
+-	// 未确认上游搜索协议，关键词请求不能落到普通目录。
+-	if strings.TrimSpace(request.Query) != "" {
+-		return Catalog{}, errors.New("该源暂不支持搜索，请使用分类浏览")
+-	}
+ 	page := request.Page
+ 	if page == 0 {
+ 		page = 1
+@@ -128,16 +124,28 @@ func (source *xingguo) catalog(ctx context.Context, request Request) (Catalog, e
+ 	}
+ 	query := xingguoCommonQuery()
+ 	query.Set("pageNum", strconv.Itoa(page))
+-	query.Set("pageSize", strconv.Itoa(xingguoPageSize))
+-	query.Set("resourceId", resource)
+-	data, err := source.fetch(ctx, "/novel-api/app/pageModel/getResourceById", query)
++	path := "/novel-api/app/pageModel/getResourceById"
++	size := xingguoPageSize
++	if keyword := strings.TrimSpace(request.Query); keyword != "" {
++		path = "/novel-api/basedata/book/searchBook"
++		size = 20
++		query.Set("bookType", "4")
++		query.Set("key", keyword)
++	} else {
++		query.Set("resourceId", resource)
++	}
++	query.Set("pageSize", strconv.Itoa(size))
++	data, err := source.fetch(ctx, path, query)
+ 	if err != nil {
+ 		return result, err
+ 	}
+ 	var payload struct {
++		Page struct {
++			Total numberText `json:"totalCount"`
++		} `json:"page"`
+ 		Datalist []xingguoBook `json:"datalist"`
+ 	}
+-	if json.Unmarshal(data, &payload) != nil {
++	if json.Unmarshal(data, &payload) != nil || payload.Datalist == nil {
+ 		return result, errors.New("星果目录格式无效")
+ 	}
+ 	seen := make(map[string]bool)
+@@ -148,8 +156,12 @@ func (source *xingguo) catalog(ctx context.Context, request Request) (Catalog, e
+ 			seen[drama.ID] = true
+ 		}
+ 	}
+-	// 上游不返回总页数；满页即认为还有下一页。
+-	result.HasMore = len(result.Items) >= xingguoPageSize
++	// 搜索结果优先采用服务端总条数。
++	result.Total = payload.Page.Total.integer()
++	result.HasMore = len(payload.Datalist) >= size
++	if result.Total > 0 {
++		result.HasMore = page*size < result.Total
++	}
+ 	return result, nil
+ }
+ 
+diff --git a/base/core/yaguo.go b/apex/core/yaguo.go
+index 1b6811e..5be0fb0 100644
+--- a/base/core/yaguo.go
++++ b/apex/core/yaguo.go
+@@ -144,10 +144,6 @@ type yaguoDetailData struct {
+ }
+ 
+ func (source *yaguo) catalog(ctx context.Context, request Request) (Catalog, error) {
+-	// 未确认上游搜索协议，关键词请求不能落到普通目录。
+-	if strings.TrimSpace(request.Query) != "" {
+-		return Catalog{}, errors.New("该源暂不支持搜索，请使用分类浏览")
+-	}
+ 	page := request.Page
+ 	if page == 0 {
+ 		page = 1
+@@ -156,6 +152,9 @@ func (source *yaguo) catalog(ctx context.Context, request Request) (Catalog, err
+ 	if page < 1 {
+ 		return result, errors.New("目录页码必须大于零")
+ 	}
++	if keyword := strings.TrimSpace(request.Query); keyword != "" {
++		return source.search(ctx, keyword, page)
++	}
+ 	category := strings.TrimSpace(request.Category)
+ 	if category != "" && !yaguoCategoryKnown(category) {
+ 		return result, errors.New("不支持的芽果分类")
+diff --git a/base/go.mod b/apex/go.mod
+index d653907..544f0ac 100644
+--- a/base/go.mod
++++ b/apex/go.mod
+@@ -1,5 +1,3 @@
+ module juhe/ordinarycore
+ 
+ go 1.24.1
+-
+-require golang.org/x/net v0.48.0

@@ -6,26 +6,29 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'source.dart';
 
-/// 只改变展示信息和入口。红果同时承载原有榜单和看剧，固定可用。
+/// 红果固定展示，线路与其他片源一样可以独立切换。
 class SourceOption {
   const SourceOption(
     this.source, {
     this.name = '',
     this.remark = '',
     this.enabled = true,
+    this.remote = false,
   });
   final DramaSource source;
   final String name;
   final String remark;
   final bool enabled;
+  final bool remote;
   String get label => name.isEmpty ? source.label : name;
 
-  /// 用户配置中只保留稳定源名、展示信息与启用状态。
+  /// 只保存用户的选择，运行时回退不改变线路偏好。
   Map<String, Object> toJson() => {
     'source': source.name,
     'name': name,
     'remark': remark,
     'enabled': enabled,
+    'remote': remote,
   };
 }
 
@@ -36,6 +39,14 @@ List<SourceOption> defaultSources() => [
 
 final sourceOptions = ValueNotifier<List<SourceOption>>(defaultSources());
 const _key = 'multiSource.options.v1';
+
+/// 旧设置、已移除的源和恢复默认后的源都走现有本地实现。
+bool prefersRemote(DramaSource source) {
+  for (final item in sourceOptions.value) {
+    if (item.source == source) return item.remote;
+  }
+  return false;
+}
 
 /// 读取本机偏好。损坏的配置不阻断原应用启动。
 Future<void> loadSourceOptions() async {
@@ -56,6 +67,7 @@ Future<void> loadSourceOptions() async {
           name: item['name'] is String ? item['name'] : '',
           remark: item['remark'] is String ? item['remark'] : '',
           enabled: source == DramaSource.hongguo || item['enabled'] != false,
+          remote: item['remote'] == true,
         ),
       );
     }

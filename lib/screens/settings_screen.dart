@@ -21,6 +21,8 @@ import '../providers/sync_providers.dart';
 import '../services/diagnostic_log.dart';
 import '../services/update_prompt.dart';
 import '../services/update_service.dart';
+import '../source_core/core_prompt.dart';
+import '../source_core/core_update.dart';
 import '../services/webdav_sync_settings.dart';
 import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
@@ -109,13 +111,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  /// 检查更新：GitHub Release latest 对比当前版本，有新版弹窗引导浏览器下载。
+  /// Android 只检查远程核心；其他平台仍由原升级服务处理。
   Future<void> _checkUpdate() async {
     if (_checkingUpdate) {
       return;
     }
     setState(() => _checkingUpdate = true);
-    await UpdatePrompt.check(context, currentVersion: _currentVersion);
+    if (coreUpdatesSupported) {
+      await checkCoreUpdate(context);
+    } else {
+      await UpdatePrompt.check(context, currentVersion: _currentVersion);
+    }
     if (mounted) {
       setState(() => _checkingUpdate = false);
     }
@@ -159,12 +165,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Widget _updateTile() {
+    String? version = _currentVersion.isEmpty ? null : 'v$_currentVersion';
+    if (coreUpdatesSupported) version = sourceCore.versionLabel;
     return SettingTile(
       icon: Icons.system_update_rounded,
-      title: '检查更新',
-      value: _checkingUpdate
-          ? '检查中…'
-          : (_currentVersion.isEmpty ? null : 'v$_currentVersion'),
+      title: coreUpdatesSupported ? '检查核心更新' : '检查更新',
+      value: _checkingUpdate ? '检查中…' : version,
       onTap: _checkingUpdate ? null : _checkUpdate,
     );
   }
@@ -189,8 +195,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  /// 弹层选择更新通道；切换后清除两个通道的检查缓存并重查一次，
-  /// 避免 10 分钟缓存窗口里沿用旧通道的结果。
+  /// Android 切换通道时不再查询 APK。
   Future<void> _pickUpdateChannel() async {
     final UpdateChannel? picked = await showModalBottomSheet<UpdateChannel>(
       context: context,
@@ -245,6 +250,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       return;
     }
     await saveUpdateChannel(picked);
+    if (coreUpdatesSupported) {
+      if (mounted) await checkCoreUpdate(context, silent: true);
+      return;
+    }
     await UpdateService.clearCache();
     if (mounted && _currentVersion.isNotEmpty) {
       await UpdatePrompt.check(
@@ -568,7 +577,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             );
                           },
                         ),
-                      if (UpdateService.isSupported) ...[_updateTile(), _updateChannelTile()],
+                      if (coreUpdatesSupported || UpdateService.isSupported) ...[_updateTile(), _updateChannelTile()],
                       SettingTile(
                         icon: Icons.lock_outline_rounded,
                         title: '隐私设置',
@@ -896,7 +905,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _ => <Widget>[
         SettingsGroup(
           children: <Widget>[
-            if (UpdateService.isSupported) ...[_updateTile(), _updateChannelTile()],
+            if (coreUpdatesSupported || UpdateService.isSupported) ...[_updateTile(), _updateChannelTile()],
             SettingTile(
               icon: Icons.info_outline_rounded,
               title: '关于我们',

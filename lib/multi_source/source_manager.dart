@@ -1,6 +1,8 @@
 // 作者：SHIXIAOYANG，2026/12/12。
 import 'package:flutter/material.dart';
 
+import '../source_core/core_update.dart';
+import '../source_core/core_prompt.dart';
 import '../theme/app_colors.dart';
 import '../widgets/app_icon_button.dart';
 import '../widgets/page_header.dart';
@@ -74,9 +76,8 @@ class SourceTabs extends StatelessWidget {
 
 /// 修改仅保存在本机，返回而未点保存时不改变任何页面。
 Future<void> openSourceManager(BuildContext context, SourceRepository repo) =>
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute<void>(builder: (_) => _SourceManager(repo)));
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => _SourceManager(repo)));
 
 class _SourceManager extends StatefulWidget {
   const _SourceManager(this.repo);
@@ -92,14 +93,17 @@ class _SourceManagerState extends State<_SourceManager> {
   final _results = <DramaSource, String>{};
 
   // 仅主动测试单个扩展源的第一页，不联动搜索、播放或后台探测。
-  Future<void> _test(DramaSource source) async {
+  Future<void> _test(SourceOption item) async {
+    final source = item.source;
     if (_testing.contains(source)) return;
     setState(() => _testing.add(source));
     final watch = Stopwatch()..start();
     String result;
     try {
-      final page = await widget.repo.catalog(source);
-      result = '目录 ${page.items.length} 部 · ${watch.elapsedMilliseconds} ms';
+      // 测试草稿的指定线路，远程测试失败必须如实显示，不能把本地结果算作成功。
+      final page = await widget.repo.testCatalog(item);
+      result =
+          '${item.remote ? '远程' : '本地'} · 目录 ${page.items.length} 部 · ${watch.elapsedMilliseconds} ms';
     } on SourceFailure catch (error) {
       result = error.message;
     } catch (error) {
@@ -109,7 +113,8 @@ class _SourceManagerState extends State<_SourceManager> {
     if (!mounted) return;
     setState(() {
       _testing.remove(source);
-      _results[source] = result;
+      // 恢复默认或移除后，忽略旧草稿的迟到测试结果。
+      if (_draft.contains(item)) _results[source] = result;
     });
   }
 
@@ -122,9 +127,8 @@ class _SourceManagerState extends State<_SourceManager> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _saving = false);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('保存片源设置失败，请重试')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('保存片源设置失败，请重试')));
     }
   }
 
@@ -140,6 +144,7 @@ class _SourceManagerState extends State<_SourceManager> {
       name: item.name,
       remark: item.remark,
       enabled: enabled,
+      remote: item.remote,
     );
     setState(() => _draft[index] = next);
   }
@@ -150,7 +155,11 @@ class _SourceManagerState extends State<_SourceManager> {
       context: context,
       builder: (_) => _EditSource(item),
     );
-    if (mounted && next != null) setState(() => _draft[index] = next);
+    if (!mounted || next == null) return;
+    setState(() {
+      _draft[index] = next;
+      _results.remove(item.source);
+    });
   }
 
   Future<void> _remove(int index) async {
@@ -177,6 +186,20 @@ class _SourceManagerState extends State<_SourceManager> {
     ],
   );
 
+  void _switchRoute(int index, bool remote) {
+    final item = _draft[index];
+    setState(() {
+      _results.remove(item.source);
+      _draft[index] = SourceOption(
+        item.source,
+        enabled: item.enabled,
+        name: item.name,
+        remark: item.remark,
+        remote: remote,
+      );
+    });
+  }
+
   void _action(int index, String action) {
     switch (action) {
       case 'up':
@@ -186,7 +209,7 @@ class _SourceManagerState extends State<_SourceManager> {
       case 'edit':
         _edit(index);
       case 'test':
-        _test(_draft[index].source);
+        _test(_draft[index]);
       case 'remove':
         _remove(index);
     }
@@ -214,22 +237,66 @@ class _SourceManagerState extends State<_SourceManager> {
         value: item.enabled,
         onChanged: fixed ? null : (value) => _toggle(index, value),
       ),
-      trailing: PopupMenuButton<String>(
-        tooltip: '管理${item.label}',
-        onSelected: (action) => _action(index, action),
-        itemBuilder: (_) => [
-          if (index > 0) const PopupMenuItem(value: 'up', child: Text('上移')),
-          if (index + 1 < _draft.length)
-            const PopupMenuItem(value: 'down', child: Text('下移')),
-          const PopupMenuItem(value: 'edit', child: Text('编辑')),
-          if (!fixed) const PopupMenuItem(value: 'test', child: Text('测试目录请求')),
-          if (!fixed) const PopupMenuItem(value: 'remove', child: Text('移除')),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (coreUpdatesSupported)
+            DropdownButtonHideUnderline(
+              child: DropdownButton<bool>(
+                key: ValueKey('route-${item.source.name}'),
+                value: item.remote,
+                isDense: true,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: context.colors.textPrimary,
+                ),
+                items: const [
+                  DropdownMenuItem(value: false, child: Text('本地源')),
+                  DropdownMenuItem(value: true, child: Text('远程源')),
+                ],
+                onChanged: _testing.contains(item.source)
+                    ? null
+                    : (value) {
+                        if (value != null) _switchRoute(index, value);
+                      },
+              ),
+            ),
+          PopupMenuButton<String>(
+            tooltip: '管理${item.label}',
+            onSelected: (action) => _action(index, action),
+            itemBuilder: (_) => [
+              if (index > 0)
+                const PopupMenuItem(value: 'up', child: Text('上移')),
+              if (index + 1 < _draft.length)
+                const PopupMenuItem(value: 'down', child: Text('下移')),
+              const PopupMenuItem(value: 'edit', child: Text('编辑')),
+              if (!fixed || item.remote)
+                const PopupMenuItem(value: 'test', child: Text('测试目录请求')),
+              if (!fixed)
+                const PopupMenuItem(value: 'remove', child: Text('移除')),
+            ],
+          ),
         ],
       ),
     );
   }
 
-  void _restore() => setState(() => _draft = defaultSources());
+  Widget _coreStatus(BuildContext context, Widget? child) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    title: const Text('远程核心'),
+    subtitle: Text(sourceCore.status),
+    trailing: TextButton(
+      onPressed: sourceCore.busy ? null : _check,
+      child: const Text('检查更新'),
+    ),
+  );
+
+  void _check() => checkCoreUpdate(context);
+
+  void _restore() => setState(() {
+    _draft = defaultSources();
+    _results.clear();
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -252,12 +319,19 @@ class _SourceManagerState extends State<_SourceManager> {
                 padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 30),
                 children: [
                   Text(
-                    '点名称编辑，点右侧菜单排序。停用或移除不会清空收藏和观看记录。',
+                    coreUpdatesSupported
+                        ? '每个片源可单独切换，保存后生效。远程核心不可用时自动使用本地源。停用或移除不影响收藏和历史。'
+                        : '停用或移除不影响收藏和历史。',
                     style: TextStyle(
                       color: context.colors.textSecondary,
                       fontSize: 13,
                     ),
                   ),
+                  if (coreUpdatesSupported)
+                    ListenableBuilder(
+                      listenable: sourceCore,
+                      builder: _coreStatus,
+                    ),
                   for (int i = 0; i < _draft.length; i++) _row(context, i),
                   TextButton(onPressed: _restore, child: const Text('恢复默认源')),
                 ],
@@ -288,6 +362,7 @@ class _EditSourceState extends State<_EditSource> {
       SourceOption(
         item.source,
         enabled: item.enabled,
+        remote: item.remote,
         name: _name.trim(),
         remark: _remark.trim(),
       ),

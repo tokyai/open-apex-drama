@@ -13,7 +13,9 @@ import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
 import '../multi_source/source.dart';
+import '../multi_source/source_preferences.dart';
 import '../multi_source/source_repository.dart';
+import '../source_core/remote_hongguo.dart';
 import '../services/net_diagnostics.dart';
 import 'watch_providers.dart';
 
@@ -40,13 +42,33 @@ class DataModeNotifier extends Notifier<DataMode> {
 final NotifierProvider<DataModeNotifier, DataMode> dataModeProvider =
     NotifierProvider<DataModeNotifier, DataMode>(DataModeNotifier.new);
 
+/// 只在对应片源切换线路时重建数据，改名、排序不打断现有请求。
+final sourceRouteProvider = Provider.family<bool, DramaSource>((ref, source) {
+  final remote = prefersRemote(source);
+  void changed() {
+    if (remote != prefersRemote(source)) ref.invalidateSelf();
+  }
+  sourceOptions.addListener(changed);
+  ref.onDispose(() => sourceOptions.removeListener(changed));
+  return remote;
+});
+
+// 红果的详情、分集和取址共用同一份归属映射。切回本地后丢弃旧映射。
+final _remoteHongguo = Provider<RemoteHongguo?>((ref) {
+  if (!ref.watch(sourceRouteProvider(DramaSource.hongguo))) return null;
+  return RemoteHongguo();
+});
+
 final Provider<CatalogRepository> catalogRepositoryProvider =
     Provider<CatalogRepository>((Ref ref) {
   switch (ref.watch(dataModeProvider)) {
     case DataMode.sdk:
-      return SdkCatalogRepository(
+      final local = SdkCatalogRepository(
         watchedSeriesIds: () => _watchedSeriesIds(ref),
       );
+      final remote = ref.watch(_remoteHongguo);
+      if (remote == null) return local;
+      return RemoteCatalog(remote, local, SdkRankRepository());
     case DataMode.mock:
       return MockCatalogRepository();
   }
@@ -73,8 +95,10 @@ final Provider<PlaybackRepository> playbackRepositoryProvider =
     Provider<PlaybackRepository>((Ref ref) {
   switch (ref.watch(dataModeProvider)) {
     case DataMode.sdk:
+      final remote = ref.watch(_remoteHongguo);
+      final local = SdkPlaybackRepository();
       return SourcePlayback(
-        SdkPlaybackRepository(),
+        remote == null ? local : RemotePlayback(remote, local),
         ref.watch(sourceRepositoryProvider),
       );
     case DataMode.mock:
@@ -86,6 +110,10 @@ final Provider<RankRepository> rankRepositoryProvider =
     Provider<RankRepository>((Ref ref) {
   switch (ref.watch(dataModeProvider)) {
     case DataMode.sdk:
+      if (ref.watch(_remoteHongguo) != null) {
+        final catalog = ref.watch(catalogRepositoryProvider);
+        if (catalog is RemoteCatalog) return catalog;
+      }
       return SdkRankRepository();
     case DataMode.mock:
       return MockRankRepository();
@@ -153,6 +181,9 @@ final filterResultProvider = FutureProvider.family<DramaPage, String>(
 /// 某部短剧的分集列表（mock id 由 mock 仓库处理，真实 id 走 SDK）。
 final episodesProvider =
     FutureProvider.family<List<EpisodeInfo>, String>((Ref ref, String seriesId) {
+  if (SourceId.isExternal(seriesId) && ref.watch(dataModeProvider) == DataMode.sdk) {
+    ref.watch(sourceRouteProvider(SourceId.parse(seriesId).source));
+  }
   return ref.watch(playbackRepositoryProvider).episodes(seriesId);
 });
 
@@ -165,6 +196,7 @@ final seriesDetailProvider =
   final Timer timer = Timer(const Duration(minutes: 10), link.close);
   ref.onDispose(timer.cancel);
   if (SourceId.isExternal(seriesId) && ref.watch(dataModeProvider) == DataMode.sdk) {
+    ref.watch(sourceRouteProvider(SourceId.parse(seriesId).source));
     return ref.watch(sourceRepositoryProvider).seriesDetail(seriesId);
   }
   return ref.watch(catalogRepositoryProvider).seriesDetail(seriesId);

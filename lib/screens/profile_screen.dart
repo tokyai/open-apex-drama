@@ -6,9 +6,9 @@ import '../app_state/profile.dart';
 import '../app_state/sync_settings.dart';
 import '../app_state/project_info.dart';
 import '../providers/watch_providers.dart';
-import '../services/external_link.dart';
 import '../services/update_prompt.dart';
 import '../services/update_service.dart';
+import '../source_core/core_prompt.dart';
 import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
 import '../widgets/app_pill_button.dart';
@@ -49,13 +49,19 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     _loadVersion();
   }
 
+  String get _updateTitle => coreUpdatesSupported ? '检查核心更新' : '检查更新';
+
   /// 「我的」页快捷检查更新（与设置页共用同一弹窗与提示逻辑）。
   Future<void> _checkUpdate() async {
-    if (_checkingUpdate || _version.isEmpty) {
+    if (_checkingUpdate || (!coreUpdatesSupported && _version.isEmpty)) {
       return;
     }
     setState(() => _checkingUpdate = true);
-    await UpdatePrompt.check(context, currentVersion: _version);
+    if (coreUpdatesSupported) {
+      await checkCoreUpdate(context);
+    } else {
+      await UpdatePrompt.check(context, currentVersion: _version);
+    }
     if (mounted) {
       setState(() => _checkingUpdate = false);
     }
@@ -230,22 +236,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       onOpenCategory: widget.onOpenCategory,
                     ),
                     const SizedBox(height: 24),
-                    if (UpdateService.isSupported) ...<Widget>[
+                    if (coreUpdatesSupported || UpdateService.isSupported) ...<Widget>[
                       AppPillButton(
                         icon: Icons.system_update_rounded,
-                        label: _checkingUpdate ? '正在检查更新…' : '检查更新',
+                        label: _checkingUpdate ? '正在检查更新…' : _updateTitle,
                         expand: true,
                         onPressed: _checkingUpdate ? null : _checkUpdate,
                       ),
-                      const SizedBox(height: 10),
                     ],
-                    AppPillButton(
-                      icon: Icons.star_rounded,
-                      label: '去 GitHub 给 $projectRepoName 点 Star',
-                      tone: AppButtonTone.gold,
-                      expand: true,
-                      onPressed: () => openInBrowser(context, projectRepoUrl),
-                    ),
                     const SizedBox(height: 12),
                     Center(
                       child: Text(

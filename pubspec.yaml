@@ -72,5 +72,6 @@ flutter:
   uses-material-design: true
 
   assets:
+    - assets/core/runner.js
     - assets/images/logo.png
     - assets/images/logo-transparent-sizes/logo-transparent-512.png

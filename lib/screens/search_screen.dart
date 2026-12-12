@@ -103,7 +103,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
   }
 
   // 管理页保存后重新核对选中项，已加载的其他分栏继续保留。
-  void _refreshSources() => _selectSource(activeSource(_source));
+  bool _remoteHongguo = prefersRemote(DramaSource.hongguo);
+  void _refreshSources() {
+    final remote = prefersRemote(DramaSource.hongguo);
+    if (_remoteHongguo != remote) {
+      _remoteHongguo = remote;
+      _resetPaging();
+    }
+    _selectSource(activeSource(_source));
+  }
 
   void _selectSource(DramaSource source) => setState(() => _source = source);
 
@@ -171,10 +179,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
     }
     setState(() => _loadingMore = true);
     try {
-      final SearchPage next = await ref
-          .read(catalogRepositoryProvider)
-          .searchPage(query, cursor: cursor);
-      if (!mounted || query != _committed) {
+      final repo = ref.read(catalogRepositoryProvider);
+      final SearchPage next = await repo.searchPage(query, cursor: cursor);
+      if (!mounted ||
+          query != _committed ||
+          !identical(repo, ref.read(catalogRepositoryProvider))) {
         return;
       }
       setState(() {

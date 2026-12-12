@@ -11,6 +11,7 @@ import '../providers/sync_providers.dart';
 import '../services/update_mirror_probe.dart';
 import '../services/update_prompt.dart';
 import '../services/update_service.dart';
+import '../source_core/core_prompt.dart';
 import '../theme/app_colors.dart';
 import '../widgets/app_bottom_nav.dart';
 import 'category_screen.dart';
@@ -106,8 +107,10 @@ class _AppShellState extends ConsumerState<AppShell> {
     FocusManager.instance.addHighlightModeListener(_onHighlightModeChanged);
     // 启动默认检查更新：静默模式（失败/已是最新不提示，仅发现新版弹窗）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (UpdateService.isSupported) {
-        _startupUpdateCheck();
+      if (mounted && coreUpdatesSupported) {
+        unawaited(checkCoreUpdate(context, silent: true));
+      } else if (mounted && UpdateService.isSupported) {
+        unawaited(_startupUpdateCheck());
       }
       if (WebDavSyncController.isSupported) {
         _startupAutoSync();
@@ -130,6 +133,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     }
   }
 
+  // 其他平台没有 Android 核心宿主，保留原来的应用升级通道。
   Future<void> _startupUpdateCheck() async {
     try {
       final PackageInfo info = await PackageInfo.fromPlatform();

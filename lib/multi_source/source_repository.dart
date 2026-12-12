@@ -6,17 +6,20 @@ import '../models/catalog.dart';
 import '../models/danmaku_cue.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
+import '../source_core/remote_sources.dart';
 import 'bili.dart';
 import 'hls_sources.dart';
 import 'mp4_sources.dart';
 import 'source.dart';
 import 'source_adapter.dart';
 import 'source_http.dart';
+import 'source_preferences.dart';
 
 /// 扩展源只负责本源的内容，不持有红果 SDK 或界面的当前选中项。
 class SourceRepository {
-  SourceRepository({http.Client? client})
-    : _http = SourceHttp(client ?? http.Client()) {
+  SourceRepository({http.Client? client, RemoteSources? remote})
+    : _remote = remote ?? RemoteSources(),
+      _http = SourceHttp(client ?? http.Client()) {
     _adapters = {
       DramaSource.fanguo: Fanguo(_http),
       DramaSource.heguo: Heguo(_http),
@@ -28,11 +31,22 @@ class SourceRepository {
     };
   }
 
+  final RemoteSources _remote;
   final SourceHttp _http;
   late final Map<DramaSource, SourceAdapter> _adapters;
   // 详情与有效期一起写入和淘汰，避免两个缓存的键不同步。
   final _details = <String, ({SourceDetail detail, DateTime expires})>{};
   final _pending = <String, Future<SourceDetail>>{};
+
+  /// 仅在浏览远程片源时读取其分类；核心异常时仍可浏览本地已知分类。
+  Future<Map<String, String>> categories(DramaSource source) async {
+    if (!prefersRemote(source)) return source.categories;
+    return withLocalFallback(
+      source,
+      () => _remote.categories(source),
+      () async => source.categories,
+    );
+  }
 
   /// 按源自己的分类或关键词翻页，拒绝拿普通目录充当搜索结果。
   Future<DramaPage> catalog(
@@ -45,15 +59,52 @@ class SourceRepository {
     if (adapter == null) throw const SourceFailure('当前片源未接入扩展目录');
     if (page < 1) throw const SourceFailure('无效页码');
     final selected = category ?? source.categories.keys.first;
+    final remote = prefersRemote(source);
+    final keyword = query.trim();
+    var localCategory = selected;
     if (!source.categories.containsKey(selected)) {
-      throw const SourceFailure('该片源不支持此分类');
+      if (!remote || !_remote.hasCategory(source, selected)) {
+        throw const SourceFailure('该片源不支持此分类');
+      }
+      // 核心用空编号表示默认分类。独有题材没有本地等价项，不能用首页替代。
+      if (selected.isNotEmpty) {
+        return _remote.catalog(source, selected, keyword, page);
+      }
+      localCategory = source.categories.keys.first;
     }
-    return adapter.catalog(selected, query.trim(), page);
+    if (!remote) return adapter.catalog(localCategory, keyword, page);
+    return withLocalFallback(
+      source,
+      () => _remote.catalog(source, selected, keyword, page),
+      () => adapter.catalog(localCategory, keyword, page),
+    );
+  }
+
+  /// 只测草稿选择的线路，不能把本地兜底当成远程成功。
+  Future<DramaPage> testCatalog(SourceOption item) {
+    final source = item.source;
+    final category = source.categories.keys.firstOrNull ?? '';
+    if (item.remote) return _remote.catalog(source, category, '', 1);
+    if (source == DramaSource.hongguo) {
+      throw const SourceFailure('红果本地目录由原应用管理');
+    }
+    if (!prefersRemote(source)) return catalog(source);
+    return _adapters[source]!.catalog(category, '', 1);
   }
 
   /// 详情与选集并行加载时共享同一请求。失败直接移出，短期缓存只保留最近的剧。
   Future<SourceDetail> detail(String seriesId) async {
     final id = SourceId.parse(seriesId);
+    if (!prefersRemote(id.source)) return _localDetail(id);
+    return withLocalFallback(
+      id.source,
+      () => _remote.detail(id),
+      () => _localDetail(id),
+    );
+  }
+
+  Future<SourceDetail> _localDetail(SourceId id) async {
+    final seriesId = id.seriesId;
     final cached = _details[seriesId];
     if (cached != null && cached.expires.isAfter(DateTime.now())) {
       return cached.detail;
@@ -89,7 +140,17 @@ class SourceRepository {
   /// 即使从历史冷启动也重新核对分集归属，不信任外部传进来的媒体地址。
   Future<PlaybackBundle> resolve(String episodeId) async {
     final id = SourceId.parse(episodeId, episode: true);
-    final result = await detail(id.seriesId);
+    if (!prefersRemote(id.source)) return _localResolve(id, episodeId);
+    return withLocalFallback(
+      id.source,
+      () => _remote.resolve(id, _adapters[id.source]!),
+      () => _localResolve(id, episodeId),
+    );
+  }
+
+  Future<PlaybackBundle> _localResolve(SourceId id, String episodeId) async {
+    // 整条链回退，不把远程分集中的临时 URL 交给本地适配器。
+    final result = await _localDetail(id);
     final chapter = result.byId[episodeId];
     if (chapter == null || !chapter.available) {
       throw const SourceFailure('该分集暂不可播放');
@@ -99,8 +160,11 @@ class SourceRepository {
   }
 
   /// 直链可能随目录响应过期，播放器要求重试时重新读取该剧。
-  void invalidate(String episodeId) =>
-      _details.remove(SourceId.parse(episodeId, episode: true).seriesId);
+  void invalidate(String episodeId) {
+    final seriesId = SourceId.parse(episodeId, episode: true).seriesId;
+    _remote.invalidate(seriesId);
+    _details.remove(seriesId);
+  }
 
   /// Provider 销毁时释放连接池及临时播放数据。
   void close() {

@@ -18,6 +18,7 @@ import io.flutter.plugin.common.MethodChannel
  * 另有设备环境通道：区分安卓手机 / 平板与电视 / 盒子（电视遥控模式默认值）。
  */
 class MainActivity : FlutterActivity() {
+    private var coreRuntime: CoreRuntime? = null
     private var posters: HuangguoPosters? = null
 
     private companion object {
@@ -27,6 +28,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // 注册验签和核心通道。只有选择远程线路且校验通过后才实例化 WebView。
+        coreRuntime = CoreRuntime(this, flutterEngine.dartExecutor.binaryMessenger)
         // 只注册通道，实际浏览黄果时才创建海报组件。
         posters = HuangguoPosters(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
@@ -48,6 +51,8 @@ class MainActivity : FlutterActivity() {
 
     /** 解绑当前 Activity 的海报请求，避免复用引擎时持有旧页面。 */
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        coreRuntime?.dispose()
+        coreRuntime = null
         posters?.dispose()
         posters = null
         super.cleanUpFlutterEngine(flutterEngine)

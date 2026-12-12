@@ -86,7 +86,24 @@ jobs:
 
       # libmpv 的 4 个 jar 由 Gradle 插件从 GitHub releases 拉取，CI 可直连
       - name: Build APKs
-        run: flutter build apk --release --split-per-abi
+        # 核心公钥和分发地址是可选仓库变量。核心签名私钥不进入 APK 构建环境。
+        env:
+          CORE_UPDATE_URL: ${{ vars.CORE_UPDATE_URL }}
+          CORE_PREVIEW_URL: ${{ vars.CORE_PREVIEW_URL }}
+          CORE_UPDATE_PUBLIC_KEY: ${{ vars.CORE_UPDATE_PUBLIC_KEY }}
+        run: |
+          # 未配置的仓库变量不能用空值覆盖应用内置的地址和公钥。
+          defines=()
+          if [[ -n "$CORE_UPDATE_URL" ]]; then
+            defines+=(--dart-define="CORE_UPDATE_URL=$CORE_UPDATE_URL")
+          fi
+          if [[ -n "$CORE_PREVIEW_URL" ]]; then
+            defines+=(--dart-define="CORE_PREVIEW_URL=$CORE_PREVIEW_URL")
+          fi
+          if [[ -n "$CORE_UPDATE_PUBLIC_KEY" ]]; then
+            defines+=(--dart-define="CORE_UPDATE_PUBLIC_KEY=$CORE_UPDATE_PUBLIC_KEY")
+          fi
+          flutter build apk --release --split-per-abi "${defines[@]}"
 
       - name: Stage artifacts
         run: |

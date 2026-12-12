@@ -35,6 +35,7 @@ class SourceShelf {
     final saved = _groups[source];
     if (saved != null &&
         saved.category == category &&
+        saved.remote == prefersRemote(source) &&
         identical(saved.repo, repo)) {
       return saved;
     }
@@ -46,7 +47,9 @@ class SourceShelf {
 }
 
 class _Group {
-  _Group(this.repo, this.source, this.query, this.category);
+  _Group(this.repo, this.source, this.query, this.category)
+    : remote = prefersRemote(source);
+  final bool remote;
   final SourceRepository repo;
   final DramaSource source;
   final String query;
@@ -119,6 +122,7 @@ class _SourceBrowserState extends State<SourceBrowser> {
   DramaSource _selected = DramaSource.hongguo;
   final _categories = <DramaSource, String>{};
   final _shelf = SourceShelf();
+  Future<Map<String, String>>? _remoteCategories;
 
   @override
   void initState() {
@@ -134,7 +138,13 @@ class _SourceBrowserState extends State<SourceBrowser> {
 
   // 管理页保存后刷新顺序。正在浏览的源如果被停用，回到原页面。
   void _refreshOptions() => _select(activeSource(_selected));
-  void _select(DramaSource source) => setState(() => _selected = source);
+  void _select(DramaSource source) {
+    setState(() {
+      _selected = source;
+      _remoteCategories = null;
+    });
+  }
+
   void _filter(String id) => setState(() => _categories[_selected] = id);
 
   @override
@@ -154,7 +164,14 @@ class _SourceBrowserState extends State<SourceBrowser> {
             Expanded(
               child: IndexedStack(
                 index: original ? 0 : 1,
-                children: [widget.original, if (!original) _catalog(context)],
+                children: [
+                  // 红果页面自己持有频道和分页游标，只有红果切线才重新创建页面。
+                  KeyedSubtree(
+                    key: ValueKey(prefersRemote(DramaSource.hongguo)),
+                    child: widget.original,
+                  ),
+                  if (!original) _catalog(context),
+                ],
               ),
             ),
           ],
@@ -164,8 +181,34 @@ class _SourceBrowserState extends State<SourceBrowser> {
   }
 
   Widget _catalog(BuildContext context) {
+    if (!prefersRemote(_selected)) {
+      return _catalogPage(context, _selected.categories);
+    }
+    // 不让旧片源的迟到结果写入新片源，也不为滚动和分类选择重复加载分类表。
+    _remoteCategories ??= widget.repo.categories(_selected);
+    return FutureBuilder<Map<String, String>>(
+      key: ValueKey(_selected),
+      future: _remoteCategories,
+      builder: _remotePage,
+    );
+  }
+
+  Widget _remotePage(
+    BuildContext context,
+    AsyncSnapshot<Map<String, String>> snapshot,
+  ) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return _catalogPage(context, snapshot.data ?? _selected.categories);
+  }
+
+  Widget _catalogPage(BuildContext context, Map<String, String> choices) {
     final horizontal = horizontalPagePadding(context);
-    final category = _categories[_selected] ?? _selected.categories.keys.first;
+    final saved = _categories[_selected];
+    final category = saved != null && choices.containsKey(saved)
+        ? saved
+        : choices.keys.first;
     return AmbientGlow(
       child: CustomScrollView(
         // 题材栏属于片源。切换题材只换下面的网格，保留横向滚动位置。
@@ -183,7 +226,7 @@ class _SourceBrowserState extends State<SourceBrowser> {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          for (final entry in _selected.categories.entries)
+                          for (final entry in choices.entries)
                             Padding(
                               padding: const EdgeInsets.only(right: 8),
                               child: SoftChip(
