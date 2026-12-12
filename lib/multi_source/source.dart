@@ -5,17 +5,37 @@ import 'dart:convert';
 enum DramaSource {
   hongguo('红果短剧', {}),
   huangguoai('黄果AI', {
+    '': '全库热门',
+    'new': '最新上架',
+    'original': '黄果原创',
     'ai-duanju': 'AI 短剧',
     'ai-manju': 'AI 漫剧',
-  }, searchable: false),
-  yaguo('芽果短剧', {'1': '剧场', '9': '榜单'}, searchable: false),
+    // 题材接口使用中文标签名，数字 ID 和站点导航中的拼音都会返回空列表。
+    '都市': '都市',
+    '穿越': '穿越',
+    '逆袭': '逆袭',
+    '重生': '重生',
+    '系统': '系统',
+    '古风': '古风',
+    '玄幻': '玄幻',
+    '奇幻': '奇幻',
+    '甜宠': '甜宠',
+    '悬疑': '悬疑',
+    '职场': '职场',
+    '乡村': '乡村',
+    '脑洞': '脑洞',
+    '超能力': '超能力',
+    '复仇': '复仇',
+    '武侠': '武侠',
+  }),
+  yaguo('芽果短剧', {'1': '剧场', '9': '榜单'}),
   xingguo('星果短剧', {
     '1287': '推荐一',
     '1288': '推荐二',
     '1289': '推荐三',
     '1290': '推荐四',
     '1291': '推荐五',
-  }, searchable: false),
+  }),
   fanguo('饭果短剧', {
     '都市': '都市',
     '甜宠': '甜宠',
@@ -53,11 +73,10 @@ enum DramaSource {
   }),
   bili('B站短剧', {'': '热门短剧'});
 
-  const DramaSource(this.label, this.categories, {this.searchable = true});
+  const DramaSource(this.label, this.categories);
 
   final String label;
   final Map<String, String> categories;
-  final bool searchable;
 
   /// 未知的旧设置不允许落到其他片源。
   static DramaSource? fromName(String name) {

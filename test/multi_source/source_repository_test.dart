@@ -138,12 +138,12 @@ void main() {
     expect(fixture.requests, isEmpty);
   });
 
-  test('损坏标识、仅浏览源搜索与非法分类不会发出请求或落入红果', () async {
+  test('损坏标识、无效搜索页码与非法分类不会发出请求或落入红果', () async {
     await expectLater(fixture.playback.episodes('ms1.unknown.YQ'), invalid);
     await expectLater(fixture.playback.resolve('ms1.hongguo.YQ.Yg'), invalid);
     await expectLater(fixture.playback.resolve('ms1.fanguo.%%.YQ'), invalid);
     await expectLater(
-      fixture.repo.catalog(DramaSource.yaguo, query: '都市'),
+      fixture.repo.catalog(DramaSource.yaguo, query: '都市', page: 0),
       invalid,
     );
     await expectLater(
@@ -224,6 +224,59 @@ void main() {
     expect(page.cursor, '3');
   });
 
+  test('星果指定短剧类型，搜索按请求页码计算末页，不混入推荐栏参数', () async {
+    const source = DramaSource.xingguo;
+    for (final index in [0, 1]) {
+      fixture.replies.add(
+        _response({
+          'code': '0',
+          'data': {
+            'page': {'currentPage': index, 'totalCount': 21, 'pageSize': 20},
+            'datalist': [
+              {'id': 12 + index, 'name': '千金驾到', 'chapterCount': 80},
+            ],
+          },
+        }),
+      );
+    }
+
+    final first = await fixture.repo.catalog(source, query: ' 千金驾到 ');
+    final last = await fixture.repo.catalog(source, query: '千金驾到', page: 2);
+
+    final url = fixture.requests.last.url;
+    expect(url.scheme, 'https');
+    expect(url.path, '/novel-api/basedata/book/searchBook');
+    expect(url.queryParameters['key'], '千金驾到');
+    expect(url.queryParameters['bookType'], '4');
+    expect(url.queryParameters['pageNum'], '2');
+    expect(url.queryParameters['pageSize'], '20');
+    expect(url.queryParameters, isNot(contains('resourceId')));
+    expect(first.cursor, '2');
+    expect(last.hasMore, isFalse);
+    expect(last.items.single.episodes, 80);
+    expect(last.items.single.id, const SourceId(source, '13').seriesId);
+  });
+
+  test('星果推荐页过滤掉部分作品时仍可继续翻页', () async {
+    fixture.replies.add(
+      _response({
+        'code': 0,
+        'data': {
+          'page': {'currentPage': 1, 'totalCount': 44},
+          'datalist': [
+            {'id': 42, 'name': '剧场作品'},
+          ],
+        },
+      }),
+    );
+    final page = await fixture.repo.catalog(DramaSource.xingguo);
+    final url = fixture.requests.single.url;
+    expect(url.path, '/novel-api/app/pageModel/getResourceById');
+    expect(url.queryParameters['resourceId'], '1287');
+    expect(url.queryParameters, isNot(contains('key')));
+    expect(page.hasMore, isTrue);
+  });
+
   test('星果从收藏冷启动沿用剧名和封面，缺失媒体的分集不可点', () async {
     const id = SourceId(DramaSource.xingguo, '42');
     final initial = sourceDrama(
@@ -249,6 +302,55 @@ void main() {
       isFalse,
     );
     await expectLater(fixture.playback.resolve(id.episodeId('1')), invalid);
+  });
+
+  test('芽果只展示关键词命中，排除相似与推荐，空结果不回退到剧场', () async {
+    const source = DramaSource.yaguo;
+    const hit = {
+      'id': 12,
+      'title': '都市异能',
+      'classes': ['都市'],
+    };
+    const other = {'id': 13, 'title': '推荐剧集'};
+    fixture.replies.add(
+      _response({
+        'code': 'ok',
+        'data': {'token': 'fixture'},
+      }),
+    );
+    for (final matches in [
+      [hit, hit],
+      [],
+    ]) {
+      fixture.replies.add(
+        _response({
+          'code': 'ok',
+          'data': {
+            'theater': {
+              'search_data': matches,
+              'similar_data': [other],
+              'recommend_data': [other],
+            },
+          },
+        }),
+      );
+    }
+
+    final page = await fixture.repo.catalog(source, query: ' 都市 ');
+    final next = await fixture.repo.catalog(source, query: '都市', page: 2);
+    final empty = await fixture.repo.catalog(source, query: '无匹配');
+
+    expect(fixture.requests, hasLength(3));
+    final request = fixture.requests[1];
+    expect(request.method, 'POST');
+    expect(request.url.path, '/v3/search');
+    expect(request.headers['authorization'], 'fixture');
+    expect(jsonDecode(utf8.decode(request.bodyBytes)), {'text': '都市'});
+    expect(page.items.single.id, const SourceId(source, '12').seriesId);
+    expect(page.items.single.tags, contains('都市'));
+    expect(page.hasMore, isFalse);
+    expect(next.items, isEmpty);
+    expect(empty.items, isEmpty);
   });
 
   test('芽果仅对本源接口使用游客会话，目录与详情共用一次登录', () async {
@@ -315,6 +417,77 @@ void main() {
     );
     expect(stream.httpHeaders, isNot(contains('Authorization')));
     expect(fixture.requests.last.url.path, '/play/12');
+  });
+
+  test('黄果在任意分类下搜索全库视频，特殊字符与中文完整传递', () async {
+    const source = DramaSource.huangguoai;
+    fixture.replies.add(
+      _response({
+        'status': 1,
+        'data': {
+          'items': [
+            {
+              'id': 42,
+              'title': '都市 + 奇幻',
+              'cover': 'https://pic.hfdqcn.cn/a.jpg',
+            },
+          ],
+          'pagination': {'page': 2, 'pages': 2},
+        },
+      }),
+    );
+
+    final page = await fixture.repo.catalog(
+      source,
+      category: 'ai-manju',
+      query: ' 都市 + 奇幻&重生 ',
+      page: 2,
+    );
+    final url = fixture.requests.single.url;
+    expect(url.path, '/api/search');
+    expect(url.queryParameters, {
+      'type': 'video',
+      'q': '都市 + 奇幻&重生',
+      'page': '2',
+      'size': '36',
+    });
+    expect(page.items.single.id, const SourceId(source, '42').seriesId);
+    expect(usesSourcePoster(page.items.single), isTrue);
+    expect(page.hasMore, isFalse);
+  });
+
+  test('黄果全库、最新、原创、旧分类和中文题材使用各自的分页接口', () async {
+    const source = DramaSource.huangguoai;
+    const categories = ['', 'new', 'original', 'ai-duanju', 'ai-manju', '重生'];
+    for (final category in categories) {
+      fixture.replies.add(
+        _response({
+          'status': 1,
+          'data': {
+            'items': [
+              {'id': 12, 'title': '题材作品'},
+            ],
+            'pagination': {'page': 2, 'pages': 3},
+          },
+        }),
+      );
+      final page = await fixture.repo.catalog(
+        source,
+        category: category,
+        page: 2,
+      );
+      expect(page.cursor, '3');
+      expect(fixture.requests.last.url.queryParameters['page'], '2');
+    }
+
+    final requests = fixture.requests;
+    expect(requests[0].url.path, '/api/videos');
+    expect(requests[0].url.queryParameters['sort'], 'hot');
+    expect(requests[1].url.queryParameters['sort'], 'new');
+    expect(requests[2].url.queryParameters['is_original'], '1');
+    expect(requests[3].url.path, '/api/videos/category/ai-duanju');
+    expect(requests[4].url.path, '/api/videos/category/ai-manju');
+    expect(requests[5].url.pathSegments, ['api', 'videos', 'tag', '重生']);
   });
 
   test('黄果按真实集号解析且拒绝错集，特殊海报限定来源', () async {

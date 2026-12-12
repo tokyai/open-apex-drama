@@ -25,7 +25,10 @@ class HuangguoPosters(private val activity: Activity, messenger: BinaryMessenger
     private val pending = linkedMapOf<Int, Poster>()
     private val origin = Uri.parse("https://huangguodrama.io")
     private val page = "https://huangguodrama.io/ai-duanju/"
-    private val imageHosts = setOf("pic.qnlycc.cn", "new.qnlycc.cn", "image.qnlycc.cn", "pic.aluxvl.cn", "new2.qnlycc.cn")
+    // 与 Dart 的 usesSourcePoster 保持一致，只放行黄果列表实际使用的图片域名。
+    private val imageHosts = setOf(
+        "pic.hfdqcn.cn", "pic.qnlycc.cn", "new.qnlycc.cn", "image.qnlycc.cn", "pic.aluxvl.cn", "new2.qnlycc.cn"
+    )
     private var view: WebView? = null
     private var port: WebMessagePort? = null
     private var ready = false

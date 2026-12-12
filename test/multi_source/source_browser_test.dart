@@ -218,6 +218,34 @@ void main() {
     expect(find.textContaining('目录 1 部'), findsOneWidget);
   });
 
+  testWidgets('黄果默认打开全库，切换题材后从首页开始并按题材追加下一页', (tester) async {
+    const source = DramaSource.huangguoai;
+    sourceOptions.value = [_original, const SourceOption(source)];
+    await tester.pumpWidget(repo._browser());
+    await _tap(tester, '黄果AI');
+    repo.replies.first.complete(_page(source, ['热门作品']));
+    await tester.pumpAndSettle();
+    expect(find.text('全库热门').hitTestable(), findsOneWidget);
+
+    await tester.ensureVisible(find.text('武侠'));
+    await _tap(tester, '武侠');
+    repo.replies[1].complete(_page(source, ['第一部'], more: true));
+    await tester.pumpAndSettle();
+    await _tap(tester, '加载更多');
+    repo.replies[2].complete(_page(source, ['第二部']));
+    await tester.pumpAndSettle();
+
+    expect(find.text('热门作品'), findsNothing);
+    expect(find.text('第一部'), findsOneWidget);
+    expect(find.text('第二部'), findsOneWidget);
+    expect(find.text('加载更多'), findsNothing);
+    expect(repo.calls, [
+      'huangguoai///1',
+      'huangguoai/武侠//1',
+      'huangguoai/武侠//2',
+    ]);
+  });
+
   testWidgets('窄屏选择末尾题材后当前题材仍在视口内', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 720));
     addTearDown(_restoreSize);

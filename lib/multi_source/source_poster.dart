@@ -14,6 +14,7 @@ bool usesSourcePoster(Drama drama) {
   if (!SourceId.belongsTo(drama.id, DramaSource.huangguoai)) return false;
   final uri = Uri.tryParse(drama.coverUrl);
   const hosts = {
+    'pic.hfdqcn.cn',
     'pic.qnlycc.cn',
     'image.qnlycc.cn',
     'new.qnlycc.cn',

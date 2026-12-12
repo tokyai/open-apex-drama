@@ -56,18 +56,38 @@ class HuangguoAi extends SourceAdapter {
 
   @override
   Future<DramaPage> catalog(String category, String query, int page) async {
-    final data = await _load(
-      '/api/videos/category/$category',
-      query: {'sort': 'hot', 'page': '$page', 'size': '24'},
-    );
+    const pageSize = 36;
+    final params = {'page': '$page', 'size': '$pageSize'};
+    var path = '/api/videos';
+    if (query.isNotEmpty) {
+      // 搜索覆盖全库，只取视频，不混入站内文章和用户。
+      path = '/api/search';
+      params['type'] = 'video';
+      params['q'] = query;
+    } else {
+      // 全库的上新排序值是 new，传 latest 会静默返回热门列表。
+      params['sort'] = category == 'new' ? 'new' : 'hot';
+      switch (category) {
+        case '':
+        case 'new':
+          break;
+        case 'original':
+          params['is_original'] = '1';
+        case 'ai-duanju':
+        case 'ai-manju':
+          path = '/api/videos/category/$category';
+        default:
+          path = '/api/videos/tag/${Uri.encodeComponent(category)}';
+      }
+    }
+
+    // 四类入口均按上游实际页数翻页，不能把首页精选的条数当成片库上限。
+    final data = await _load(path, query: params);
+    final items = rows(data['items']);
     final pagination = data['pagination'];
     final pages = pagination is Json ? number(pagination['pages']) : 0;
-    return sourcePage(
-      rows(data['items']),
-      _drama,
-      pages == 0 || page < pages,
-      page,
-    );
+    final more = pages > 0 ? page < pages : items.length >= pageSize;
+    return sourcePage(items, _drama, more, page);
   }
 
   @override
@@ -136,7 +156,7 @@ class HuangguoAi extends SourceAdapter {
 /// 星果详情只返回分集，作品标题和封面使用同一部剧的目录或历史快照。
 class Xingguo extends SourceAdapter {
   const Xingguo(super.http);
-  static const _base = 'http://read.api.duodutek.com';
+  static const _base = 'https://read.api.duodutek.com';
   @override
   Map<String, String> get headers => const {
     'Referer': '$_base/',
@@ -180,13 +200,27 @@ class Xingguo extends SourceAdapter {
 
   @override
   Future<DramaPage> catalog(String category, String query, int page) async {
-    final result = await _load('app/pageModel/getResourceById', {
-      'resourceId': category,
-      'pageNum': '$page',
-      'pageSize': '10',
-    });
-    final items = rows(object(result)['datalist']);
-    return sourcePage(items, _drama, items.length >= 10, page);
+    final searching = query.isNotEmpty;
+    final pageSize = searching ? 20 : 10;
+    final params = {'pageNum': '$page', 'pageSize': '$pageSize'};
+    final String path;
+    if (searching) {
+      // searchBook 默认搜索的是小说，只有短剧类型的详情才有视频分集。
+      path = 'basedata/book/searchBook';
+      params['bookType'] = '4';
+      params['key'] = query;
+    } else {
+      path = 'app/pageModel/getResourceById';
+      params['resourceId'] = category;
+    }
+
+    // 搜索响应的 currentPage 从 0 开始，目录又会过滤部分条目。统一用请求页码和总数。
+    final result = object(await _load(path, params));
+    final items = rows(result['datalist']);
+    final pagination = result['page'];
+    final total = pagination is Json ? number(pagination['totalCount']) : 0;
+    final more = total > 0 ? page * pageSize < total : items.length >= pageSize;
+    return sourcePage(items, _drama, more, page);
   }
 
   String _address(Json entry) {

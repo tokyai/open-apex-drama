@@ -303,17 +303,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
 
   // 热搜和联想是红果专属能力，扩展片源只在提交后读取自己的结果。
   List<Widget> _sourceSlivers(double horizontal) {
-    if (!_source.searchable) {
-      return const [
-        SliverToBoxAdapter(
-          child: EmptyState(
-            icon: Icons.category_outlined,
-            title: '该片源仅支持浏览',
-            message: '请在首页或分类浏览，或切换其他片源搜索',
-          ),
-        ),
-      ];
-    }
     if (!_showResults) return _historySlivers(horizontal);
     return [
       SourceGrid(

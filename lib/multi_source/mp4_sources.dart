@@ -179,7 +179,7 @@ class Heguo extends SourceAdapter {
   }
 }
 
-/// 芽果的游客凭据只用于目录与详情，播放直链不转发登录信息。
+/// 芽果的游客凭据只用于目录、搜索与详情，播放直链不转发登录信息。
 class Yaguo extends SourceAdapter {
   const Yaguo(super.http);
   static const _base = 'https://app.whjzjx.cn';
@@ -191,12 +191,17 @@ class Yaguo extends SourceAdapter {
     'User-Agent': 'okhttp/5.1.0',
   };
 
-  Future<Json> _load(String path, Map<String, String> query) async {
+  Future<Json> _load(
+    String path, {
+    Map<String, String> query = const {},
+    Json? body,
+  }) async {
     final token = await http.guest(DramaSource.yaguo);
     try {
       final result = await http.request(
         '$_base$path',
         query: query,
+        body: body,
         headers: {
           ...headers,
           'platform': '1',
@@ -220,7 +225,7 @@ class Yaguo extends SourceAdapter {
       SourceId(DramaSource.yaguo, id),
       title: title,
       cover: text(item['cover_url']),
-      category: categories(item['tags'] ?? item['theme']),
+      category: categories(item['tags'] ?? item['theme'] ?? item['classes']),
       description: text(item['introduction'] ?? item['descrip']),
       episodes: number(item['total']),
     );
@@ -228,13 +233,24 @@ class Yaguo extends SourceAdapter {
 
   @override
   Future<DramaPage> catalog(String category, String query, int page) async {
-    final result = await _load('/cloud/v2/theater/home_page', {
-      'class2_ids': '0',
-      'page_num': '$page',
-      'page_size': '24',
-      'theater_class_id': category,
-      'type': '1',
-    });
+    if (query.isNotEmpty) {
+      // 搜索只返回一批结果，没有下一页游标。无匹配时下发的推荐和相似作品不能当成命中。
+      if (page > 1) return const DramaPage(items: []);
+      final data = await _load('/v3/search', body: {'text': query});
+      final matches = rows(object(data['theater'])['search_data']);
+      return sourcePage(matches, _drama, false, page);
+    }
+
+    final result = await _load(
+      '/cloud/v2/theater/home_page',
+      query: {
+        'class2_ids': '0',
+        'page_num': '$page',
+        'page_size': '24',
+        'theater_class_id': category,
+        'type': '1',
+      },
+    );
     final videos = <Json>[];
     for (final entry in rows(result['list'])) {
       final video = entry['theater'];
@@ -245,9 +261,10 @@ class Yaguo extends SourceAdapter {
 
   @override
   Future<SourceDetail> detail(SourceId id) async {
-    final result = await _load('/v2/theater_parent/detail', {
-      'theater_parent_id': id.series,
-    });
+    final result = await _load(
+      '/v2/theater_parent/detail',
+      query: {'theater_parent_id': id.series},
+    );
     final drama = _drama(result);
     if (drama == null) throw const SourceFailure('芽果详情缺少剧集信息');
     final chapters = <SourceEpisode>[];

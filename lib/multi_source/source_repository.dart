@@ -48,9 +48,6 @@ class SourceRepository {
     if (!source.categories.containsKey(selected)) {
       throw const SourceFailure('该片源不支持此分类');
     }
-    if (query.trim().isNotEmpty && !source.searchable) {
-      throw const SourceFailure('该片源只支持分类浏览');
-    }
     return adapter.catalog(selected, query.trim(), page);
   }
 

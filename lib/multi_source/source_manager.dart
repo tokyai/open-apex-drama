@@ -195,8 +195,7 @@ class _SourceManagerState extends State<_SourceManager> {
   Widget _row(BuildContext context, int index) {
     final item = _draft[index];
     final fixed = item.source == DramaSource.hongguo;
-    final capability = item.source.searchable ? '浏览 · 搜索' : '仅浏览';
-    final hint = fixed ? '默认片源 · 榜单和看剧使用此源' : capability;
+    final hint = fixed ? '默认片源 · 榜单和看剧使用此源' : '浏览 · 搜索';
     final info = item.remark.isEmpty ? hint : item.remark;
     final result = _testing.contains(item.source)
         ? '正在测试目录…'
