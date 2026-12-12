@@ -11,7 +11,7 @@ class DramaShare {
 
   /// 分享文案：剧名 + 仓库下载地址（固定指向 Releases 所在页）。
   static String message(String title) =>
-      '我在用${appDisplayName}看水果短剧《$title》，推荐给你！\n'
+      '我在用$appDisplayName看水果短剧《$title》，推荐给你！\n'
       '下载地址：$projectRepoUrl';
 
   /// 失败不抛给调用方，改为在 [context] 上提示，不打断播放。
