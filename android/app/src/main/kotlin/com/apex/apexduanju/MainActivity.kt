@@ -18,6 +18,8 @@ import io.flutter.plugin.common.MethodChannel
  * 另有设备环境通道：区分安卓手机 / 平板与电视 / 盒子（电视遥控模式默认值）。
  */
 class MainActivity : FlutterActivity() {
+    private var posters: HuangguoPosters? = null
+
     private companion object {
         const val CHANNEL = "apexduanju/install"
         const val DEVICE_CHANNEL = "apexduanju/device"
@@ -25,6 +27,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // 只注册通道，实际浏览黄果时才创建海报组件。
+        posters = HuangguoPosters(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -40,6 +44,13 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /** 解绑当前 Activity 的海报请求，避免复用引擎时持有旧页面。 */
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        posters?.dispose()
+        posters = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     /**

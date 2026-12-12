@@ -10,6 +10,10 @@ import '../data/repository/repositories.dart';
 import '../models/catalog.dart';
 import '../models/drama.dart';
 import '../models/search_results.dart';
+import '../multi_source/source.dart';
+import '../multi_source/source_browser.dart';
+import '../multi_source/source_manager.dart';
+import '../multi_source/source_preferences.dart';
 import '../providers/data_providers.dart';
 import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
@@ -23,10 +27,13 @@ import '../widgets/soft_chip.dart';
 import 'drama_detail_screen.dart';
 
 /// 搜索页入口：压栈全屏搜索页。
-Future<void> openSearch(BuildContext context) {
-  return Navigator.of(
-    context,
-  ).push(MaterialPageRoute<void>(builder: (BuildContext _) => const SearchScreen()));
+Future<void> openSearch(
+  BuildContext context, {
+  DramaSource source = DramaSource.hongguo,
+}) {
+  return Navigator.of(context).push(
+    MaterialPageRoute<void>(builder: (_) => SearchScreen(source: source)),
+  );
 }
 
 /// 搜索页三态：
@@ -34,7 +41,9 @@ Future<void> openSearch(BuildContext context) {
 /// 2. 输入中（350ms debounce 后）→ [suggestProvider] 联想词；
 /// 3. 已提交 → [searchResultProvider] 结果网格。
 class SearchScreen extends ConsumerStatefulWidget {
-  const SearchScreen({super.key});
+  const SearchScreen({super.key, this.source = DramaSource.hongguo});
+
+  final DramaSource source;
 
   @override
   ConsumerState<SearchScreen> createState() => _SearchScreenState();
@@ -46,6 +55,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
 
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
+  final _shelf = SourceShelf();
+  late DramaSource _source = activeSource(widget.source);
 
   /// 上一次输入法是否弹起。
   ///
@@ -76,6 +87,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
 
   @override
   void dispose() {
+    sourceOptions.removeListener(_refreshSources);
     WidgetsBinding.instance.removeObserver(this);
     _debounce?.cancel();
     _focusNode.dispose();
@@ -86,8 +98,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
   @override
   void initState() {
     super.initState();
+    sourceOptions.addListener(_refreshSources);
     WidgetsBinding.instance.addObserver(this);
   }
+
+  // 管理页保存后重新核对选中项，已加载的其他分栏继续保留。
+  void _refreshSources() => _selectSource(activeSource(_source));
+
+  void _selectSource(DramaSource source) => setState(() => _source = source);
 
   /// 输入法收起后把焦点还给页面：否则方向键一直被输入框占着，
   /// 联想/推荐列表一个都选不中。
@@ -196,6 +214,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
     _focusNode.unfocus();
     // 记进本地历史：手动回退、点热搜联想词都汇流到这里，单点即可覆盖。
     unawaited(recordSearchKeyword(text));
+    _shelf.clear();
     setState(() {
       _committed = text;
       _draft = text;
@@ -210,6 +229,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
 
   /// 清空输入回到首页态（也是空结果的兜底动作）。
   void _clear() {
+    _shelf.clear();
     _debounce?.cancel();
     _focusNode.requestFocus();
     setState(() {
@@ -245,11 +265,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
     final double horizontal = horizontalFormPadding(context, maxWidth: 920);
     final double contentWidth = pageContentWidth(context);
 
-    final List<Widget> bodySlivers = _showResults
-        ? _resultSlivers(horizontal, contentWidth)
-        : _showSuggestions
-        ? _suggestSlivers(horizontal)
-        : _homeSlivers(horizontal);
+    final bool multiSource = ref.watch(dataModeProvider) == DataMode.sdk;
+    final List<Widget> bodySlivers;
+    if (multiSource && _source != DramaSource.hongguo) {
+      bodySlivers = _sourceSlivers(horizontal);
+    } else if (_showResults) {
+      bodySlivers = _resultSlivers(horizontal, contentWidth);
+    } else if (_showSuggestions) {
+      bodySlivers = _suggestSlivers(horizontal);
+    } else {
+      bodySlivers = _homeSlivers(horizontal);
+    }
 
     return Scaffold(
       body: AmbientGlow(
@@ -258,6 +284,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
           child: CustomScrollView(
             slivers: <Widget>[
               SliverToBoxAdapter(child: _buildTopBar(context, horizontal)),
+              if (multiSource)
+                SliverToBoxAdapter(
+                  child: SourceTabs(
+                    selected: _source,
+                    onChanged: _selectSource,
+                    repo: ref.watch(sourceRepositoryProvider),
+                  ),
+                ),
               ...bodySlivers,
               const SliverToBoxAdapter(child: SizedBox(height: 26)),
             ],
@@ -265,6 +299,31 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
         ),
       ),
     );
+  }
+
+  // 热搜和联想是红果专属能力，扩展片源只在提交后读取自己的结果。
+  List<Widget> _sourceSlivers(double horizontal) {
+    if (!_source.searchable) {
+      return const [
+        SliverToBoxAdapter(
+          child: EmptyState(
+            icon: Icons.category_outlined,
+            title: '该片源仅支持浏览',
+            message: '请在首页或分类浏览，或切换其他片源搜索',
+          ),
+        ),
+      ];
+    }
+    if (!_showResults) return _historySlivers(horizontal);
+    return [
+      SourceGrid(
+        repo: ref.watch(sourceRepositoryProvider),
+        shelf: _shelf,
+        source: _source,
+        query: _committed,
+        onOpen: (drama) => openDramaDetail(context, drama),
+      ),
+    ];
   }
 
   Widget _buildTopBar(BuildContext context, double horizontal) {

@@ -20,6 +20,7 @@ import 'app_state/search_history.dart';
 import 'app_state/tv_prefs.dart';
 import 'app_state/update_channel_prefs.dart';
 import 'dev/perf_probe.dart';
+import 'multi_source/source_preferences.dart';
 import 'providers/data_providers.dart';
 import 'services/device_profile.dart';
 import 'services/diagnostic_log.dart';
@@ -80,6 +81,7 @@ Future<void> main() async {
   await loadDanmakuPrefs();
   await loadFeedPrefs();
   await loadSearchHistory();
+  await loadSourceOptions();
   await loadPrivacyPrefs();
   await loadCastPrefs();
   await loadDownloadPrefs();

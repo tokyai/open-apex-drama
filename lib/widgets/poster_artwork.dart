@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 
 import '../models/drama.dart';
+import '../multi_source/source_poster.dart';
 import '../services/cover_cache.dart';
 import '../services/heic_fallback.dart';
 import 'gradient_artwork.dart';
@@ -44,7 +45,9 @@ class PosterArtwork extends StatelessWidget {
           wordmarkOpacity: variant == PosterVariant.full ? 0.06 : 0.10,
           wordmarkScale: variant == PosterVariant.full ? 0.50 : 0.64,
         ),
-        if (hasCover)
+        if (hasCover && usesSourcePoster(drama))
+          SourcePoster(drama: drama)
+        else if (hasCover)
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               // 按布局宽度解码，但收敛到 256 像素一档（向上取整）：源图常见

@@ -12,6 +12,8 @@ import '../models/catalog.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
+import '../multi_source/source.dart';
+import '../multi_source/source_repository.dart';
 import '../services/net_diagnostics.dart';
 import 'watch_providers.dart';
 
@@ -60,11 +62,21 @@ Set<String> _watchedSeriesIds(Ref ref) {
   return <String>{for (final WatchSnapshot item in store.history()) item.seriesId};
 }
 
+/// 目录、分集和详情共用扩展源连接池，不依赖浏览页当前选中的片源。
+final sourceRepositoryProvider = Provider<SourceRepository>((Ref ref) {
+  final sources = SourceRepository();
+  ref.onDispose(sources.close);
+  return sources;
+});
+
 final Provider<PlaybackRepository> playbackRepositoryProvider =
     Provider<PlaybackRepository>((Ref ref) {
   switch (ref.watch(dataModeProvider)) {
     case DataMode.sdk:
-      return SdkPlaybackRepository();
+      return SourcePlayback(
+        SdkPlaybackRepository(),
+        ref.watch(sourceRepositoryProvider),
+      );
     case DataMode.mock:
       return MockPlaybackRepository();
   }
@@ -152,6 +164,9 @@ final seriesDetailProvider =
   final link = ref.keepAlive();
   final Timer timer = Timer(const Duration(minutes: 10), link.close);
   ref.onDispose(timer.cancel);
+  if (SourceId.isExternal(seriesId) && ref.watch(dataModeProvider) == DataMode.sdk) {
+    return ref.watch(sourceRepositoryProvider).seriesDetail(seriesId);
+  }
   return ref.watch(catalogRepositoryProvider).seriesDetail(seriesId);
 });
 

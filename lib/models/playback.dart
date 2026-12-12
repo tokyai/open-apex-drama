@@ -25,6 +25,7 @@ class StreamInfo {
     required this.definition,
     required this.url,
     required this.backupUrl,
+    this.httpHeaders,
     this.codec = '',
     this.width = 0,
     this.height = 0,
@@ -38,6 +39,9 @@ class StreamInfo {
   final String definition;
   final String url;
   final String backupUrl;
+
+  /// 仅供本机播放器使用，不持久化，也不转发给下载、片头缓存或投屏代理。
+  final Map<String, String>? httpHeaders;
   final String codec;
 
   /// bytevc2 是字节自研编码，mpv/ffmpeg 没有解码器，开了必然黑屏

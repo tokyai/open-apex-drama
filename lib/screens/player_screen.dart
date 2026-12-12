@@ -22,6 +22,7 @@ import '../models/danmaku_cue.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
+import '../multi_source/source.dart';
 import '../player/episode_head_cache.dart';
 import '../player/player_environment.dart';
 import '../player/sleep_timer.dart';
@@ -68,6 +69,7 @@ Future<bool> openPlayer(
   // 带 localEpisodeId 的离线播放不查分集接口，跳过该兜底。
   if (!assumePlayable &&
       localEpisodeId == null &&
+      !SourceId.isExternal(drama.id) &&
       drama.episodes <= 0) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -1059,7 +1061,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void _listenPlayerLog(Player player) {
     player.stream.log.listen((PlayerLog event) {
       if (event.level.contains('error')) {
-        debugPrint('[player-audio][${event.level}] ${event.text}');
+        // 扩展源的原生播放器日志可能包含临时媒体地址。
+        if (!_externalSource) debugPrint('[player-audio][${event.level}] ${event.text}');
         _maybeFallbackDecode(event.text);
       }
     });
@@ -1541,7 +1544,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (usedCachedBundle || cachedUri != null) {
         StreamSubscription<String>? sub;
         sub = player.stream.error.listen((String message) {
-          debugPrint('[player] 缓存地址开流失败: $message');
+          // 扩展 CDN 错误可能包含限时地址，不能写入诊断日志。
+          debugPrint(_externalSource ? '[player] 扩展片源缓存地址开流失败' : '[player] 缓存地址开流失败: $message');
           unawaited(sub?.cancel());
           if (identical(_cachedOpenErrorSub, sub)) {
             _cachedOpenErrorSub = null;
@@ -1584,7 +1588,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (!isLocalFile) {
         await (player.platform as dynamic).setProperty(
           'user-agent',
-          kCdnUserAgent,
+          chosen.httpHeaders?['User-Agent'] ?? kCdnUserAgent,
         );
       }
       if (superseded()) return;
@@ -1595,7 +1599,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // 等续播位置 seek 到位再统一起播。
       try {
         await player.open(
-          Media(isLocalFile ? chosen.url : cachedUri?.toString() ?? chosen.url),
+          Media(
+            isLocalFile ? chosen.url : cachedUri?.toString() ?? chosen.url,
+            httpHeaders: chosen.httpHeaders,
+          ),
           play: false,
         );
       } catch (_) {
@@ -1713,7 +1720,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         });
         setState(() {
           _loading = false;
-          _error = '播放失败，请重试';
+          _error = error is SourceFailure ? error.message : '播放失败，请重试';
           _endAutoAdvanceTransition(revealControls: true);
         });
       }
@@ -2450,12 +2457,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       onDanmakuSettings: () => showDanmakuSettings(context),
       downloadLabel: label.isEmpty ? '下载本集' : label,
       downloadDone: done,
-      onDownload: done ? null : () => _downloadCurrentEpisode(),
+      onDownload: done || _externalSource ? null : () => _downloadCurrentEpisode(),
     );
   }
 
   /// 当前集的 episodeId（boot 时由服务端回填；本地兜底时是本地集 id）。
   String get _currentEpisodeId => _resolvedEpisodeId;
+
+  // 扩展源的媒体请求头只交给播放器，下载和投屏入口使用同一限制。
+  bool get _externalSource => SourceId.isExternal(_seriesId);
 
   /// 桌面顶栏下载按钮的状态（每次 build 读一次，避免重复扫描）。
   bool get _downloadDoneNow => _downloadStateOf(_currentEpisodeId).$2;
@@ -2463,6 +2473,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 当前集的下载状态文案；已下载或已在队列中返回 (label, true)。
   (String, bool) _downloadStateOf(String episodeId) {
+    if (_externalSource) return ('该片源暂不支持', false);
     if (episodeId.isEmpty) {
       // 本集还没解析出来（切集瞬间）：按可下载展示，点击会被
       // _downloadCurrentEpisode 拦下；不能标成「已下载」误导用户。
@@ -3145,6 +3156,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final stream = _pickStream(bundle, null);
     final uri = Uri.tryParse(stream.url);
     if (bundle.hasKey ||
+        stream.httpHeaders != null ||
         stream.protected ||
         stream.undecodable ||
         stream.hls ||
@@ -3283,10 +3295,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
       await (player.platform as dynamic).setProperty(
         'user-agent',
-        kCdnUserAgent,
+        chosen.httpHeaders?['User-Agent'] ?? kCdnUserAgent,
       );
       if (_isWindowsPlatform) {
-        await player.open(Media(chosen.url), play: false);
+        await player.open(Media(chosen.url, httpHeaders: chosen.httpHeaders), play: false);
         // Windows 初始化时也会分配 1×1 纹理。等真实尺寸和片头数据，
         // 避免把尚在等 CDN 的播放器当成缓存命中。
         final deadline = Stopwatch()..start();
@@ -3301,7 +3313,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           await Future<void>.delayed(const Duration(milliseconds: 100));
         }
       } else {
-        await player.open(Media(chosen.url));
+        await player.open(Media(chosen.url, httpHeaders: chosen.httpHeaders));
         await player.setVolume(0);
         await player.pause();
         await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -3329,7 +3341,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       probe?.note('player_preload_fail', <String, Object>{
         'failure': PlayerOpenFailure.exception,
       });
-      debugPrint('[player] 下一集预加载失败: $error');
+      debugPrint('[player] 下一集预加载失败: ${_externalSource ? error.runtimeType : error}');
     } finally {
       if (player != null) {
         try {
@@ -4143,13 +4155,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                       onSpeed: _showSpeedSheet,
                                       isFullscreen: _fullscreenIndicator,
                                       onToggleFullscreen: _toggleFullscreen,
-                                      onCast: castEntryAvailable()
+                                      onCast: !_externalSource && castEntryAvailable()
                                           ? _openCast
                                           : null,
                                       casting: _cast?.isCasting ?? false,
                                       // 移动端顶栏不放下载（收进播放设置弹层）。
                                       onDownload:
-                                          (compactControls ||
+                                          (compactControls || _externalSource ||
                                               _currentEpisodeId.isEmpty)
                                           ? null
                                           : () => _downloadCurrentEpisode(),

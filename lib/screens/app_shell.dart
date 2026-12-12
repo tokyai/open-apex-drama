@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../multi_source/source_browser.dart';
+import '../providers/data_providers.dart';
 import '../providers/sync_providers.dart';
 import '../services/update_mirror_probe.dart';
 import '../services/update_prompt.dart';
@@ -12,9 +14,11 @@ import '../services/update_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/app_bottom_nav.dart';
 import 'category_screen.dart';
+import 'drama_detail_screen.dart';
 import 'following_screen.dart';
 import 'home_screen.dart';
 import 'profile_screen.dart';
+import 'search_screen.dart';
 import 'watch_feed_screen.dart';
 
 class AppShell extends ConsumerStatefulWidget {
@@ -158,10 +162,25 @@ class _AppShellState extends ConsumerState<AppShell> {
     setState(() => _index = 1);
   }
 
+  /// 红果页面仍自行管理频道、筛选和缓存。演示模式不接入真实片源。
+  Widget _withSources(Widget original, {bool home = false}) {
+    if (ref.watch(dataModeProvider) == DataMode.mock) return original;
+    return SourceBrowser(
+      original: original,
+      banners: home ? HomeBanners.new : null,
+      repo: ref.watch(sourceRepositoryProvider),
+      onOpen: (drama) => openDramaDetail(context, drama),
+      onSearch: (source) => openSearch(context, source: source),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
     final bool isDark = context.isDark;
+    // 在 Consumer 的 build 期间完成订阅，布局回调只负责摆放页面。
+    final home = _withSources(const HomeScreen(), home: true);
+    final category = _withSources(const CategoryScreen());
     // 保活 WebDAV 同步控制器：应用启动即挂上变更监听与每日检查，
     // 不需要用户先打开同步设置页。
     if (WebDavSyncController.isSupported) {
@@ -185,8 +204,8 @@ class _AppShellState extends ConsumerState<AppShell> {
           final Widget content = IndexedStack(
             index: _index,
             children: <Widget>[
-              const HomeScreen(),
-              const CategoryScreen(),
+              home,
+              category,
               // 焦点停在导航上时停播只对遥控器成立：触屏下 _navHasFocus
               // 可能是上一次遥控留下的，不能继续压着看剧的 active。
               WatchFeedScreen(

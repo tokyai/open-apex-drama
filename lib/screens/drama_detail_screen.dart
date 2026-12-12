@@ -10,6 +10,8 @@ import '../models/drama.dart';
 import '../models/playback.dart';
 import '../providers/download_providers.dart';
 import '../models/series_detail.dart';
+import '../multi_source/source.dart';
+import '../multi_source/source_adapter.dart';
 import '../providers/data_providers.dart';
 import '../providers/watch_providers.dart';
 import '../services/drama_share.dart';
@@ -60,6 +62,10 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
   }
 
   void _retryDetail() {
+    // 扩展源的详情和选集共用一次请求，失败重试也要同时恢复。
+    if (SourceId.isExternal(widget.drama.id)) {
+      ref.invalidate(episodesProvider(widget.drama.id));
+    }
     ref.invalidate(seriesDetailProvider(widget.drama.id));
   }
 
@@ -70,7 +76,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     final AsyncValue<SeriesDetailData> detailAsync =
         ref.watch(seriesDetailProvider(widget.drama.id));
     final SeriesDetailData? detail = detailAsync.value;
-    final Drama drama = detail?.drama ?? widget.drama;
+    final Drama drama = detailDrama(widget.drama, detail?.drama);
 
     final List<SeasonInfo> seasons = detail?.seasons ?? const <SeasonInfo>[];
     final bool showSeasons =
@@ -104,6 +110,16 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     // 点集号直接播放与「立即播放」共用同一入口；返回后清掉临时选中，
     // 让季与集回到默认展示。
     Future<void> playAt(int targetEpisode) async {
+      // 桌面选集和「立即播放」也要遵守扩展源返回的分集状态。
+      final entries = episodesAsync.value;
+      if (SourceId.isExternal(drama.id) && entries != null &&
+          (targetEpisode < 1 || targetEpisode > entries.length ||
+              !entries[targetEpisode - 1].playable)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('该集暂不可播放')),
+        );
+        return;
+      }
       await openPlayer(
         context,
         dramaForSeason(
@@ -213,7 +229,9 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                   setState(() => _selectedEpisode = ep);
                                   playAt(ep);
                                 },
-                                onDownloadEpisode: (EpisodeInfo ep) {
+                                onDownloadEpisode: SourceId.isExternal(drama.id)
+                                    ? null
+                                    : (EpisodeInfo ep) {
                                   ref
                                       .read(downloadManagerProvider)
                                       .enqueue(drama, ep);
@@ -345,6 +363,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
   /// 聚合数据未就绪（加载中/失败）时的推荐位过渡列表。
   /// 同样按当前剧轮转，否则每部剧的加载态都露出同一组 mock 卡片。
   List<Drama> get _related {
+    if (SourceId.isExternal(widget.drama.id)) return const [];
     final List<Drama> pool = mockDramas
         .where((Drama item) => item.id != widget.drama.id)
         .toList(growable: false);
@@ -801,6 +820,7 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
   @override
   Widget build(BuildContext context) {
     final int total = widget.episodes?.length ?? widget.fallbackEpisodes;
+    final canDownload = !SourceId.isExternal(widget.drama.id);
     final int visible =
         _expanded || total <= _initialLimit ? total : _initialLimit;
 
@@ -834,7 +854,7 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
             ),
           )
         else ...<Widget>[
-          Row(
+          if (canDownload) Row(
             children: <Widget>[
               const Spacer(),
               TextButton.icon(
@@ -890,7 +910,7 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
                       : index + 1 == widget.selectedEpisode,
                   enabled: _playableAt(index),
                   focusNode: index == 0 ? _firstEpisodeFocus : null,
-                  onLongPress: () => _downloadAt(context, index),
+                  onLongPress: canDownload ? () => _downloadAt(context, index) : null,
                   onTap: () {
                     if (_downloadSelectMode) {
                       setState(() {

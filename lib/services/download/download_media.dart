@@ -25,6 +25,8 @@ class DownloadMedia {
 /// HLS / 分段 DASH / 无地址 / 不可解码（bytevc2）一律排除；
 /// 加密流还要求拿到密钥且为 CENC。
 StreamInfo? downloadableStream(StreamInfo stream, PlaybackBundle bundle) {
+  // 下载器没有片源请求上下文，不能把播放器专用的地址保存为离线文件。
+  if (stream.httpHeaders != null) return null;
   if (stream.url.isEmpty || stream.undecodable || stream.dash || stream.hls) {
     return null;
   }

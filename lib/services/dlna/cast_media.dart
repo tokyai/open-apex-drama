@@ -32,6 +32,8 @@ class CastMedia {
 /// 而本机代理目前只转发一路字节流，明文 HLS 和加密 HLS 都投不了。
 /// 加密流还要求拿到了密钥且是 CENC。
 StreamInfo? castableStream(StreamInfo stream, PlaybackBundle bundle) {
+  // 片源的临时媒体请求头只交给本机播放器，不交给局域网代理。
+  if (stream.httpHeaders != null) return null;
   if (stream.url.isEmpty || stream.undecodable || stream.dash || stream.hls) {
     return null;
   }

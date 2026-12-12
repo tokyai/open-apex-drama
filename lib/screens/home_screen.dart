@@ -42,14 +42,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   /// 本地轮转次数：仅在服务端没有下一页（单页频道 / 降级数据）时使用。
   int _rotation = 0;
-  int _bannerIndex = 0;
-  late final PageController _bannerController = PageController();
-
-  @override
-  void dispose() {
-    _bannerController.dispose();
-    super.dispose();
-  }
 
   /// 当前频道数据（含 mock 降级标记）。
   AsyncValue<HomeFeed> get _feedAsync =>
@@ -155,13 +147,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 0),
                 sliver: SliverToBoxAdapter(
-                  child: _HeroCarousel(
-                    controller: _bannerController,
-                    activeIndex: _bannerIndex,
-                    banners: feed.take(3).toList(growable: false),
-                    onPageChanged: (int index) =>
-                        setState(() => _bannerIndex = index),
-                  ),
+                  child: HomeBanners(feed),
                 ),
               ),
             SliverToBoxAdapter(
@@ -444,6 +430,39 @@ class _TopTab extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 每份推荐列表独立持有轮播位置，切换片源时不会滚动原首页。
+class HomeBanners extends StatefulWidget {
+  const HomeBanners(this.feed, {super.key});
+  final List<Drama> feed;
+
+  @override
+  State<HomeBanners> createState() => _HomeBannersState();
+}
+
+class _HomeBannersState extends State<HomeBanners> {
+  final _controller = PageController();
+  int _index = 0;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_HomeScreenState._isDesktop) return const SizedBox.shrink();
+    return _HeroCarousel(
+      controller: _controller,
+      activeIndex: _index,
+      banners: widget.feed.take(3).toList(growable: false),
+      onPageChanged: _onPageChanged,
+    );
+  }
+
+  void _onPageChanged(int index) => setState(() => _index = index);
 }
 
 class _HeroCarousel extends StatelessWidget {
