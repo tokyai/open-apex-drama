@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
-        android:label="ApexDrama"
+        android:label="酷甜短剧"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"><!-- 自建 / 局域网 WebDAV 常用 http，地址由用户自行填写 -->

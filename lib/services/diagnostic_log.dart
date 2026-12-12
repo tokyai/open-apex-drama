@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../app_state/project_info.dart';
+
 enum AppDiagnosticError { framework, unhandled }
 
 /// Recent, structured events for user-initiated export. Never store raw logs.
@@ -186,7 +188,7 @@ class DiagnosticLog {
     required String osVersion,
   }) async {
     await flush();
-    final output = StringBuffer('ApexDrama 诊断日志\n')
+    final output = StringBuffer('$appDisplayName 诊断日志\n')
       ..writeln('format=1')
       ..writeln('app_version=$appVersion')
       ..writeln('platform=$platform')

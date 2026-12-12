@@ -13,6 +13,7 @@ import '../app_state/appearance.dart';
 import '../app_state/cast_prefs.dart';
 import '../app_state/playback_prefs.dart';
 import '../app_state/profile.dart';
+import '../app_state/project_info.dart';
 import '../app_state/tv_prefs.dart';
 import '../app_state/update_channel_prefs.dart';
 import '../providers/data_providers.dart';
@@ -355,7 +356,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         .toIso8601String()
         .replaceAll(RegExp(r'[-:.]'), '')
         .replaceFirst('T', '-');
-    final String name = 'apexdrama-diagnostics-${stamp.substring(0, 15)}.txt';
+    final String name =
+        '$appDisplayName-diagnostics-${stamp.substring(0, 15)}.txt';
     try {
       final ShareResult result = await SharePlus.instance.share(
         ShareParams(
@@ -367,7 +369,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
           ],
           fileNameOverrides: <String>[name],
-          subject: 'ApexDrama 诊断日志',
+          subject: '$appDisplayName 诊断日志',
           sharePositionOrigin: Rect.fromCenter(
             center: center,
             width: 1,
@@ -625,7 +627,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const SizedBox(height: 18),
                   Center(
                     child: Text(
-                      'ApexDrama · 让好剧触手可及',
+                      '$appDisplayName · $projectSlogan',
                       style: TextStyle(
                         fontSize: 10,
                         height: 1.3,

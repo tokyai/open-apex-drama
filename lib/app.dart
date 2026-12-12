@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'app_state/appearance.dart';
+import 'app_state/project_info.dart';
 import 'app_state/route_observer.dart';
 import 'screens/app_shell.dart';
 import 'theme/app_theme.dart';
@@ -15,7 +16,7 @@ class ApexApp extends StatelessWidget {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: appearanceMode,
       builder: (BuildContext context, ThemeMode mode, _) => MaterialApp(
-        title: 'ApexDrama',
+        title: appDisplayName,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light,
         darkTheme: AppTheme.dark,

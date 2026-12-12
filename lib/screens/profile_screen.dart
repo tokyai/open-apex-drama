@@ -249,7 +249,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     const SizedBox(height: 12),
                     Center(
                       child: Text(
-                        _version.isEmpty ? 'ApexDrama' : 'ApexDrama v$_version',
+                        _version.isEmpty
+                            ? appDisplayName
+                            : '$appDisplayName v$_version',
                         style: TextStyle(
                           fontSize: 10,
                           height: 1.2,

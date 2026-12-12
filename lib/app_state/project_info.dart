@@ -15,4 +15,6 @@ const String projectAuthorUrl = 'https://github.com/$projectRepoOwner';
 const String projectWebsiteUrl = 'https://apexdrama.sxapex.com';
 const String projectWebsiteShort = 'apexdrama.sxapex.com';
 
+/// 应用展示名与 AndroidManifest 的 label 保持一致，独立于仓库名和更新包名。
+const String appDisplayName = '酷甜短剧';
 const String projectSlogan = '让好剧触手可及';

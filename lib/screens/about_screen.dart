@@ -102,7 +102,7 @@ class _AboutScreenState extends State<AboutScreen> {
                   ),
                   const SizedBox(height: 24),
                   Text(
-                    'ApexDrama 是一款基于开源 SDK 的第三方短剧客户端：'
+                    '$appDisplayName 是一款基于开源 SDK 的第三方短剧客户端：'
                     '非官方、免登录，追剧 / 收藏 / 历史与个人资料等数据'
                     '全部保存在你的设备上，不依赖任何后端账号体系。'
                     '项目在 GitHub 开源，喜欢的话去给 '
@@ -154,7 +154,7 @@ class _BrandCard extends StatelessWidget {
         ),
         const SizedBox(height: 14),
         Text(
-          'ApexDrama',
+          appDisplayName,
           style: TextStyle(
             fontSize: 21,
             height: 1.2,

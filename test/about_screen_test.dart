@@ -32,6 +32,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
+        expect(find.text(appDisplayName), findsOneWidget);
         expect(find.text('应用官网'), findsOneWidget);
         expect(find.text(projectWebsiteShort), findsOneWidget);
 
