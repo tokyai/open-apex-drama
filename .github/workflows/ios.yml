@@ -1,21 +1,24 @@
-# 复用已注册的手动入口。两个任务从同一提交独立构建，仅上传安装包。
+# 两个平台各自构建成功后直接发布到同一个测试版，互不等待。
 name: Android APK (test key) + iOS IPA (unsigned)
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   FLUTTER_VERSION: '3.47.9'
 
 jobs:
   android:
+    if: github.repository == 'tokyai/open-apex-drama'
     name: Android Release APK（测试签名）
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Gradle 在没有 key.properties 时用标准测试签名。固定同一把 Key 才能覆盖安装。
       - name: 恢复 Android 测试 Key
@@ -30,12 +33,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
 
       - name: 构建 ARM64 和 ARM32 APK
         run: |
@@ -46,23 +47,23 @@ jobs:
             mv "build/app/outputs/flutter-apk/app-$abi-release.apk" "out/ApexDrama-v$version-$abi.apk"
           done
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-apk-testkey
-          path: out/*.apk
-          compression-level: 0
-          if-no-files-found: error
+      - name: 发布测试 APK 到 Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tool/publish_mobile_test.sh out/*.apk
 
   ios:
+    if: github.repository == 'tokyai/open-apex-drama'
     name: iOS Release IPA（未签名）
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
 
       - name: 构建未签名 IPA
         run: |
@@ -72,9 +73,10 @@ jobs:
           mv build/ios/iphoneos/Runner.app Payload/
           ditto -c -k --keepParent Payload "ApexDrama-${version}_ios_unsigned.ipa"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-ipa
-          path: ApexDrama-*_ios_unsigned.ipa
-          compression-level: 0
-          if-no-files-found: error
+      - name: 核对 iOS 视频插件
+        run: python3 tool/verify_darwin_video_plugin.py ios ApexDrama-*_ios_unsigned.ipa
+
+      - name: 发布未签名 IPA 到 Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tool/publish_mobile_test.sh ApexDrama-*_ios_unsigned.ipa
