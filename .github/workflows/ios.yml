@@ -1,17 +1,5 @@
-# 构建未签名 iOS IPA 并作为 artifact 上传（不发布 Release）。
-#
-# 手动触发：Actions -> Build iOS IPA (unsigned) -> Run workflow。
-# 用途：Windows / Linux 上编不了 iOS，这是唯一能产出 IPA 的通路；
-# 产物未签名，需 AltStore / SideStore / Sideloadly 自签安装。
-#
-# 注意：iOS 的播放链路（media_kit + 内容密钥解密）尚未在真机验证，
-# 能出包不等于能播放。
-#
-# 本工作流改造自本仓库 fork alexchan2001/open-apex-drama 的版本：
-# 版本号改为从 pubspec.yaml 读取（不再硬编码），Podfile 已入库，
-# 因此删掉了「缺失时现场生成 Podfile」那一步。
-
-name: Build iOS IPA (unsigned)
+# 复用已注册的手动入口。两个任务从同一提交独立构建，仅上传安装包。
+name: Android APK (test key) + iOS IPA (unsigned)
 
 on:
   workflow_dispatch:
@@ -23,10 +11,50 @@ env:
   FLUTTER_VERSION: '3.47.9'
 
 jobs:
+  android:
+    name: Android Release APK（测试签名）
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # Gradle 在没有 key.properties 时用标准测试签名。固定同一把 Key 才能覆盖安装。
+      - name: 恢复 Android 测试 Key
+        env:
+          TEST_KEY: ${{ secrets.ANDROID_TEST_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          mkdir -p "$HOME/.android"
+          base64 --decode <<< "${TEST_KEY:?请配置 ANDROID_TEST_KEYSTORE_BASE64}" > "$HOME/.android/debug.keystore"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: 构建 ARM64 和 ARM32 APK
+        run: |
+          flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64
+          version=$(awk -F'[ +]+' '/^version:/ {print $2}' pubspec.yaml)
+          mkdir out
+          for abi in arm64-v8a armeabi-v7a; do
+            mv "build/app/outputs/flutter-apk/app-$abi-release.apk" "out/ApexDrama-v$version-$abi.apk"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-testkey
+          path: out/*.apk
+          compression-level: 0
+          if-no-files-found: error
+
   ios:
-    name: Build unsigned iOS IPA
-    # macos-latest 的 arm64 池容量不足时，job 排队 15 分钟拿不到跑机就会失败；
-    # 钉死 macos-15 换一个更稳的跑机池。
+    name: iOS Release IPA（未签名）
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -34,36 +62,19 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
           cache: true
 
-      - run: flutter pub get
-
-      # pubspec 的 version 形如 1.5.1+151，取加号前的部分做文件名。
-      # 注意用块标量：sed 表达式里的「: 」在未加引号的 YAML 标量中不合法。
-      - name: Read app version
-        id: version
+      - name: 构建未签名 IPA
         run: |
-          echo "value=$(sed -n 's/^version: *//p' pubspec.yaml | head -1 | cut -d+ -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Build iOS (release, no codesign)
-        run: flutter build ios --release --no-codesign
-
-      - name: Package unsigned IPA
-        run: |
-          set -eu
-          cd build/ios/iphoneos
-          rm -rf Payload
-          mkdir -p Payload
-          cp -r Runner.app Payload/
-          ipa="ApexDrama-${{ steps.version.outputs.value }}_ios_unsigned.ipa"
-          ditto -c -k --sequesterRsrc --keepParent Payload "$ipa"
-          ls -lh "$ipa"
-          mkdir -p "$GITHUB_WORKSPACE/out"
-          mv "$ipa" "$GITHUB_WORKSPACE/out/"
+          flutter build ios --release --no-codesign
+          version=$(awk -F'[ +]+' '/^version:/ {print $2}' pubspec.yaml)
+          mkdir Payload
+          mv build/ios/iphoneos/Runner.app Payload/
+          ditto -c -k --keepParent Payload "ApexDrama-${version}_ios_unsigned.ipa"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ios-ipa
-          path: out/*.ipa
+          path: ApexDrama-*_ios_unsigned.ipa
+          compression-level: 0
           if-no-files-found: error
