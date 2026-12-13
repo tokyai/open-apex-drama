@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../app_state/playback_prefs.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
 import '../theme/app_colors.dart';
 import 'app_pill_button.dart';
+import 'episode_ranges.dart';
 import 'poster_artwork.dart';
 
 /// 桌面端 / 宽屏详情页双栏主体（宽度 >= 840px 时启用）。
@@ -51,9 +53,8 @@ class DramaDetailDesktopBody extends StatefulWidget {
 }
 
 class _DramaDetailDesktopBodyState extends State<DramaDetailDesktopBody> {
-  static const int _pageSize = 30;
-
-  int _rangeIndex = 0;
+  // 未手动切栏时，直接使用当前集，兼容观看历史晚于首帧加载。
+  int? _rangeStart;
   bool _synopsisExpanded = false;
 
   int get _totalCount {
@@ -65,23 +66,21 @@ class _DramaDetailDesktopBodyState extends State<DramaDetailDesktopBody> {
   }
 
   @override
-  void initState() {
-    super.initState();
-    _syncRangeToEpisode(widget.selectedEpisode);
-  }
-
-  @override
   void didUpdateWidget(covariant DramaDetailDesktopBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.selectedSeasonIndex != widget.selectedSeasonIndex ||
-        oldWidget.drama.id != widget.drama.id) {
-      _syncRangeToEpisode(widget.selectedEpisode);
+        oldWidget.drama.id != widget.drama.id ||
+        oldWidget.selectedEpisode != widget.selectedEpisode) {
+      _rangeStart = null;
     }
   }
 
-  void _syncRangeToEpisode(int ep) {
-    final int safe = ep < 1 ? 1 : ep;
-    _rangeIndex = (safe - 1) ~/ _pageSize;
+  void _selectRange(int start) {
+    setState(() => _rangeStart = start);
+  }
+
+  void _locateCurrent() {
+    setState(() => _rangeStart = null);
   }
 
   @override
@@ -109,14 +108,12 @@ class _DramaDetailDesktopBodyState extends State<DramaDetailDesktopBody> {
             totalCount: _totalCount,
             isLoading: widget.isLoadingEpisodes,
             selectedEpisode: widget.selectedEpisode,
-            rangeIndex: _rangeIndex,
-            pageSize: _pageSize,
+            rangeAnchor: _rangeStart ?? widget.selectedEpisode - 1,
             seasons: widget.seasons,
             selectedSeasonIndex: widget.selectedSeasonIndex,
             onSelectSeason: widget.onSelectSeason,
-            onSelectRange: (int idx) => setState(() => _rangeIndex = idx),
-            onLocateCurrent: () =>
-                setState(() => _syncRangeToEpisode(widget.selectedEpisode)),
+            onSelectRange: _selectRange,
+            onLocateCurrent: _locateCurrent,
             onSelectEpisode: widget.onSelectEpisode,
             onDownloadEpisode: widget.onDownloadEpisode,
             episodes: widget.episodes,
@@ -348,8 +345,7 @@ class _RightEpisodePanel extends StatefulWidget {
     required this.totalCount,
     required this.isLoading,
     required this.selectedEpisode,
-    required this.rangeIndex,
-    required this.pageSize,
+    required this.rangeAnchor,
     required this.seasons,
     required this.selectedSeasonIndex,
     required this.onSelectSeason,
@@ -363,8 +359,7 @@ class _RightEpisodePanel extends StatefulWidget {
   final int totalCount;
   final bool isLoading;
   final int selectedEpisode;
-  final int rangeIndex;
-  final int pageSize;
+  final int rangeAnchor;
   final List<SeasonInfo> seasons;
   final int selectedSeasonIndex;
   final ValueChanged<int> onSelectSeason;
@@ -381,33 +376,42 @@ class _RightEpisodePanel extends StatefulWidget {
 }
 
 class _RightEpisodePanelState extends State<_RightEpisodePanel> {
-  /// 遥控器纵向动线：季 → 快捷区间（31-61 之类）→ 选集网格。
+  /// 遥控器纵向动线：季 → 当前区间 → 选集网格。
   ///
   /// 这三块在不同子树里，纯几何遍历经常跨不过去（尤其切季后新渲染的网格），
   /// 所以显式交接焦点。
-  final FocusNode _firstRangeFocus = FocusNode(debugLabel: 'range.first');
+  final FocusNode _activeRangeFocus = FocusNode(debugLabel: 'range.active');
   final FocusNode _firstGridFocus = FocusNode(debugLabel: 'episode.first');
 
   @override
   void dispose() {
-    _firstRangeFocus.dispose();
+    _activeRangeFocus.dispose();
     _firstGridFocus.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: episodesPerPageNotifier,
+      builder: _buildPanel,
+    );
+  }
+
+  Widget _buildPanel(BuildContext context, int pageSize, Widget? child) {
     final AppColors colors = context.colors;
-    final int rangeCount = widget.totalCount <= 0
-        ? 0
-        : ((widget.totalCount - 1) ~/ widget.pageSize) + 1;
-    final int safeRange = rangeCount == 0
-        ? 0
-        : widget.rangeIndex.clamp(0, rangeCount - 1);
-    final int startEp = safeRange * widget.pageSize + 1;
-    final int endEp = widget.totalCount <= 0
-        ? 0
-        : ((safeRange + 1) * widget.pageSize).clamp(1, widget.totalCount);
+    final EpisodeRange range = EpisodeRange(
+      total: widget.totalCount,
+      pageSize: pageSize,
+      anchor: widget.rangeAnchor,
+    );
+    String summary = '暂未开播';
+    if (widget.totalCount > 0) {
+      summary = '共 ${widget.totalCount} 集 · 当前第 ${widget.selectedEpisode} 集';
+      if (widget.seasons.isNotEmpty) {
+        summary += ' · 点击季名可切换不同季';
+      }
+    }
 
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
@@ -433,19 +437,19 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
                 ),
               ),
               const SizedBox(width: 10),
-              Text(
-                widget.totalCount > 0
-                    ? widget.seasons.isNotEmpty
-                        ? '共 ${widget.totalCount} 集 · 当前第 ${widget.selectedEpisode} 集 · 点击季名可切换不同季'
-                        : '共 ${widget.totalCount} 集 · 当前第 ${widget.selectedEpisode} 集'
-                    : '暂未开播',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: Colors.white.withValues(alpha: 0.56),
+              // 窄窗口中优先留出「定位当前」的宽度，季说明可以折行。
+              Expanded(
+                child: Text(
+                  summary,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: Colors.white.withValues(alpha: 0.56),
+                  ),
                 ),
               ),
-              const Spacer(),
-              if (rangeCount > 1)
+              if (range.count > 1)
                 TextButton(
                   onPressed: widget.onLocateCurrent,
                   style: TextButton.styleFrom(
@@ -465,54 +469,19 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
               selectedIndex: widget.selectedSeasonIndex,
               onSelect: widget.onSelectSeason,
               // ↓ 的去处由季栏自己决定：折叠展开时先走进季卡片网格，
-              // 否则交给区间栏 / 选集网格。≤30 集没有区间栏 → 直接选集。
+              // 否则交给区间栏 / 选集网格。只有一栏时直接选集。
               downTarget:
-                  rangeCount > 1 ? _firstRangeFocus : _firstGridFocus,
+                  range.count > 1 ? _activeRangeFocus : _firstGridFocus,
             ),
           ],
-          if (rangeCount > 1) ...<Widget>[
+          if (range.count > 1) ...<Widget>[
             const SizedBox(height: 12),
             _DownTo(
               target: _firstGridFocus,
-              child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: List<Widget>.generate(rangeCount, (int idx) {
-                final int s = idx * widget.pageSize + 1;
-                final int e = ((idx + 1) * widget.pageSize).clamp(1, widget.totalCount);
-                final bool active = idx == safeRange;
-                return InkWell(
-                  onTap: () => widget.onSelectRange(idx),
-                  focusNode: idx == 0 ? _firstRangeFocus : null,
-                  borderRadius: BorderRadius.circular(999),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(999),
-                      color: active ? colors.accentSoft : Colors.transparent,
-                      border: Border.all(
-                        color: active
-                            ? colors.accentSoftBorder
-                            : Colors.white.withValues(alpha: 0.14),
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Text(
-                      '$s-$e',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                        color: active
-                            ? colors.accentText
-                            : Colors.white.withValues(alpha: 0.65),
-                      ),
-                    ),
-                  ),
-                );
-              }),
+              child: EpisodeRangeTabs(
+                range: range,
+                onSelectStart: widget.onSelectRange,
+                activeFocusNode: _activeRangeFocus,
               ),
             ),
           ],
@@ -541,7 +510,7 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
                 final int columns = (constraints.maxWidth / 76)
                     .floor()
                     .clamp(5, 8);
-                final int count = endEp - startEp + 1;
+                final int count = range.end - range.start;
                 return GridView.builder(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
@@ -553,7 +522,7 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
                     mainAxisExtent: 42,
                   ),
                   itemBuilder: (BuildContext context, int i) {
-                    final int ep = startEp + i;
+                    final int ep = range.start + i + 1;
                     final bool active = ep == widget.selectedEpisode;
                     return Material(
                       color: active

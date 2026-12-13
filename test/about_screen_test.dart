@@ -33,8 +33,13 @@ void main() {
 
         expect(tester.takeException(), isNull);
         expect(find.text(appDisplayName), findsOneWidget);
-        expect(find.text('应用官网'), findsOneWidget);
-        expect(find.text(projectWebsiteShort), findsOneWidget);
+        expect(find.byTooltip('返回'), findsOneWidget);
+        expect(find.text('关于我们'), findsOneWidget);
+        expect(find.byType(Text), findsNWidgets(2));
+        expect(find.text('应用官网'), findsNothing);
+        expect(find.text(projectWebsiteShort), findsNothing);
+        expect(find.text('作者'), findsNothing);
+        expect(find.text('开源仓库'), findsNothing);
 
         final Image logo = tester.widget<Image>(
           find.byWidgetPredicate(

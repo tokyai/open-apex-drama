@@ -85,6 +85,10 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
                               );
                             },
                       ),
+                      ValueListenableBuilder<int>(
+                        valueListenable: episodesPerPageNotifier,
+                        builder: _buildEpisodesPerPageTile,
+                      ),
                       ValueListenableBuilder<bool>(
                         valueListenable: autoPlayNotifier,
                         builder:
@@ -151,6 +155,75 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildEpisodesPerPageTile(
+    BuildContext context,
+    int count,
+    Widget? child,
+  ) {
+    return SettingTile(
+      icon: Icons.grid_view_rounded,
+      title: '每栏集数',
+      value: '$count 集',
+      onTap: _pickEpisodesPerPage,
+    );
+  }
+
+  // 取消或返回不会改变原设置，确认后才通知各选集页面。
+  Future<void> _pickEpisodesPerPage() async {
+    final int? count = await showDialog<int>(
+      context: context,
+      builder: _buildEpisodeCountDialog,
+    );
+    if (count != null) {
+      await saveEpisodesPerPage(count);
+    }
+  }
+
+  Widget _buildEpisodeCountDialog(BuildContext context) {
+    final GlobalKey<FormFieldState<String>> field =
+        GlobalKey<FormFieldState<String>>();
+
+    // 键盘完成和点击保存共用校验，避免把小数或负数截断后写入。
+    String? validate(String? text) {
+      final int? count = int.tryParse(text ?? '', radix: 10);
+      if (count == null || count < 1 || count > kMaxEpisodesPerPage) {
+        return '请输入 1 到 $kMaxEpisodesPerPage 的整数';
+      }
+      return null;
+    }
+
+    void submit() {
+      final FormFieldState<String>? state = field.currentState;
+      if (state != null && state.validate()) {
+        Navigator.pop(context, int.parse(state.value!, radix: 10));
+      }
+    }
+
+    return AlertDialog(
+      title: const Text('每栏集数'),
+      scrollable: true,
+      content: TextFormField(
+        key: field,
+        initialValue: '${episodesPerPageNotifier.value}',
+        keyboardType: TextInputType.number,
+        autofocus: true,
+        decoration: const InputDecoration(
+          suffixText: '集',
+          helperText: '可填 1 到 $kMaxEpisodesPerPage，默认 $kDefaultEpisodesPerPage 集',
+        ),
+        validator: validate,
+        onFieldSubmitted: (_) => submit(),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        TextButton(onPressed: submit, child: const Text('保存')),
+      ],
     );
   }
 

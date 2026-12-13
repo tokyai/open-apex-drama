@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 全局播放偏好：倍速、自动连播、默认清晰度、桌面预加载。
+/// 全局播放偏好：倍速、自动连播、默认清晰度、每栏集数、桌面预加载。
 ///
 /// 这些都是「用户习惯」而不是「单集状态」：在任意一部剧里调过之后，
 /// 换剧、切集、重启应用都沿用同一个值。模式与 appearance.dart /
@@ -15,6 +15,13 @@ final ValueNotifier<bool> autoPlayNotifier = ValueNotifier<bool>(true);
 final ValueNotifier<String> preferredDefinitionNotifier =
     ValueNotifier<String>('');
 
+/// 详情和播放器共用分栏大小，限制一次渲染的集号数量。
+const int kDefaultEpisodesPerPage = 30;
+const int kMaxEpisodesPerPage = 100;
+final ValueNotifier<int> episodesPerPageNotifier =
+    ValueNotifier<int>(kDefaultEpisodesPerPage);
+
+const String _kEpisodesPerPageKey = 'playback.episodesPerPage.v1';
 const String _kRateKey = 'playback.rate.v1';
 const String _kAutoPlayKey = 'playback.autoPlay.v1';
 const String _kDefinitionKey = 'playback.definition.v1';
@@ -69,6 +76,12 @@ String playbackDefinitionLabel(String definition) {
 Future<void> loadPlaybackPrefs() async {
   try {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    // 兼容旧版没有该设置，以及本地缓存类型或取值异常的情况。
+    final Object? count = prefs.get(_kEpisodesPerPageKey);
+    episodesPerPageNotifier.value =
+        count is int && count >= 1 && count <= kMaxEpisodesPerPage
+        ? count
+        : kDefaultEpisodesPerPage;
     final double? rate = prefs.getDouble(_kRateKey);
     windowsPreloadEnabled = prefs.getBool(_windowsPreloadKey) ?? true;
     autoPlayNotifier.value = prefs.getBool(_kAutoPlayKey) ?? true;
@@ -78,6 +91,7 @@ Future<void> loadPlaybackPrefs() async {
       playbackRateNotifier.value = rate;
     }
   } catch (_) {
+    episodesPerPageNotifier.value = kDefaultEpisodesPerPage;
     playbackRateNotifier.value = kDefaultPlaybackRate;
     autoPlayNotifier.value = true;
     preferredDefinitionNotifier.value = '';
@@ -117,5 +131,19 @@ Future<void> savePreferredDefinition(String definition) async {
     await prefs.setString(_kDefinitionKey, definition);
   } catch (_) {
     // 落盘失败不影响本次播放。
+  }
+}
+
+/// 通知各选集入口使用新的每栏集数，并保存到本机供下次启动恢复。
+Future<void> saveEpisodesPerPage(int count) async {
+  if (count < 1 || count > kMaxEpisodesPerPage) {
+    return;
+  }
+  episodesPerPageNotifier.value = count;
+  try {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kEpisodesPerPageKey, count);
+  } catch (_) {
+    // 落盘失败时仍沿用本次选择。
   }
 }

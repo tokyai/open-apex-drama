@@ -1,6 +1,9 @@
+import 'package:apexduanju/app_state/playback_prefs.dart';
 import 'package:apexduanju/data/mock_data.dart';
 import 'package:apexduanju/data/repository/mock_repositories.dart';
 import 'package:apexduanju/models/drama.dart';
+import 'package:apexduanju/models/playback.dart';
+import 'package:apexduanju/models/series_detail.dart';
 import 'package:apexduanju/providers/data_providers.dart';
 import 'package:apexduanju/screens/player_screen.dart';
 import 'package:apexduanju/theme/app_theme.dart';
@@ -21,10 +24,16 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    episodesPerPageNotifier.value = kDefaultEpisodesPerPage;
   });
 
   /// 横屏：非 compact 布局，纯 UI 环境下仍有 tooltip 为「选集」的入口按钮。
-  Future<void> pumpPlayer(WidgetTester tester) async {
+  Future<void> pumpPlayer(
+    WidgetTester tester, {
+    int episodeNumber = 1,
+    MockPlaybackRepository? repository,
+    SeriesDetailData? detail,
+  }) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -32,21 +41,106 @@ void main() {
       ProviderScope(
         overrides: [
           catalogRepositoryProvider.overrideWithValue(MockCatalogRepository()),
+          if (detail != null)
+            seriesDetailProvider(drama.id).overrideWith((ref) async => detail),
           playbackRepositoryProvider.overrideWithValue(
-            MockPlaybackRepository(),
+            repository ?? MockPlaybackRepository(),
           ),
           rankRepositoryProvider.overrideWithValue(MockRankRepository()),
         ],
         child: MaterialApp(
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
-          home: PlayerScreen(drama: drama),
+          home: PlayerScreen(drama: drama, episodeNumber: episodeNumber),
         ),
       ),
     );
     // 只出一帧：首集分集与详情都还在路上，正是报障现场。
     await tester.pump();
   }
+
+  testWidgets('打开选集定位到第 62 集，换栏不播放，点击可播集才关面板', (WidgetTester tester) async {
+    await pumpPlayer(tester, episodeNumber: 62, repository: _LongDramaPlayback());
+    await tester.tap(find.byTooltip('选集'));
+    await tester.pumpAndSettle();
+    expect(find.text('61-65'), findsOneWidget);
+    expect(find.text('62'), findsOneWidget);
+    expect(find.text('60'), findsNothing);
+
+    await tester.tap(find.text('31-60'));
+    await tester.pumpAndSettle();
+    expect(find.text('31'), findsOneWidget);
+    expect(find.text('60'), findsOneWidget);
+    expect(find.text('61'), findsNothing);
+    await tester.tap(find.text('31'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await tester.tap(find.text('32'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.tap(find.byTooltip('选集'));
+    await tester.pumpAndSettle();
+    expect(find.text('32'), findsOneWidget);
+    expect(find.text('62'), findsNothing);
+  });
+
+  testWidgets('播放器按自定义栏宽显示，最后一栏只有一集也能定位', (WidgetTester tester) async {
+    episodesPerPageNotifier.value = 8;
+    await pumpPlayer(tester, episodeNumber: 65, repository: _LongDramaPlayback());
+    await tester.tap(find.byTooltip('选集'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 65 集').hitTestable(), findsOneWidget);
+    expect(find.text('65'), findsOneWidget);
+    expect(find.text('64'), findsNothing);
+    await tester.tap(find.text('57-64'));
+    await tester.pumpAndSettle();
+    expect(find.text('57'), findsOneWidget);
+    expect(find.text('64'), findsOneWidget);
+    expect(find.text('65'), findsNothing);
+  });
+
+  testWidgets('切换季时重置手选区间，回到播放季时定位当前集', (WidgetTester tester) async {
+    final SeriesDetailData detail = SeriesDetailData(
+      drama: drama,
+      isMultiSeason: true,
+      seasons: <SeasonInfo>[
+        SeasonInfo(seriesId: drama.id, title: '第一季', index: 1, episodeCount: 65),
+        const SeasonInfo(seriesId: 'second', title: '第二季', index: 2, episodeCount: 65),
+        const SeasonInfo(seriesId: 'empty', title: '第三季', index: 3, episodeCount: 0),
+      ],
+    );
+    await pumpPlayer(
+      tester,
+      episodeNumber: 62,
+      repository: _LongDramaPlayback(),
+      detail: detail,
+    );
+    await tester.tap(find.byTooltip('选集'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(800, 360);
+    await tester.pumpAndSettle();
+    expect(find.text('62').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('31-60'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第2季'));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(find.text('1').hitTestable(), findsOneWidget);
+    expect(find.text('31'), findsNothing);
+
+    // 第一季加载途中再切到未开播季，旧请求不能把空季覆盖。
+    await tester.tap(find.text('第1季'));
+    await tester.pump();
+    await tester.tap(find.text('第3季'));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(find.text('该季暂未开播，敬请期待'), findsOneWidget);
+    expect(find.text('61-65'), findsNothing);
+    await tester.tap(find.text('第1季'));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(find.text('62').hitTestable(), findsOneWidget);
+  });
 
   testWidgets('面板打开后重复点入口不会叠出第二层', (WidgetTester tester) async {
     await pumpPlayer(tester);
@@ -78,4 +172,22 @@ void main() {
     expect(find.text('正在加载分集…'), findsNothing);
     expect(find.byType(GridView), findsOneWidget);
   });
+}
+
+/// 让分集晚于面板到达，并在第二栏首集模拟不可播放的状态。
+class _LongDramaPlayback extends MockPlaybackRepository {
+  @override
+  Future<List<EpisodeInfo>> episodes(String seriesId) async {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    return <EpisodeInfo>[
+      for (int number = 1; number <= 65; number++)
+        EpisodeInfo(
+          id: '$seriesId-$number',
+          seriesId: seriesId,
+          number: number,
+          title: '第$number集',
+          playable: number != 31,
+        ),
+    ];
+  }
 }

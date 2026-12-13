@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../app_state/playback_prefs.dart';
 import '../data/local/watch_store.dart';
 import '../data/mock_data.dart';
 import '../data/recommend_rotation.dart';
@@ -19,6 +20,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_pill_button.dart';
 import '../widgets/drama_detail_desktop_body.dart';
+import '../widgets/episode_ranges.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/poster_artwork.dart';
 import '../widgets/section_header.dart';
@@ -675,11 +677,7 @@ class _DetailHead extends StatelessWidget {
   }
 }
 
-/// 选集区：季切换 chips + 集号网格 + 立即播放。
-///
-/// 季切换并进这里（原先在 tab 上方单独一行），用户不用「先选季、再去下面
-/// 找集号」。集数多时默认只渲染前 [_initialLimit] 集，底部给「展开全部」，
-/// 兼顾滚动长度与首屏渲染成本。
+/// 选集区：依次选择季、集号区间和具体剧集。
 class _EpisodeSection extends StatefulWidget {
   const _EpisodeSection({
     required this.drama,
@@ -717,10 +715,8 @@ class _EpisodeSection extends StatefulWidget {
 }
 
 class _EpisodeSectionState extends State<_EpisodeSection> {
-  /// 默认只展示前 20 集；更多交给「展开全部」或播放页选集。
-  static const int _initialLimit = 20;
-
-  bool _expanded = false;
+  /// 只在手动切栏后记录首集下标，默认跟随当前季的续播进度。
+  int? _rangeStart;
 
   /// 首集按钮的焦点节点。
   ///
@@ -742,8 +738,13 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
   @override
   void didUpdateWidget(covariant _EpisodeSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.selectedSeasonIndex != widget.selectedSeasonIndex) {
-      _expanded = false; // 换季回到折叠态，避免一进来就铺满几百个按钮
+    final bool changedSeason =
+        oldWidget.selectedSeasonIndex != widget.selectedSeasonIndex ||
+        oldWidget.drama.id != widget.drama.id;
+    if (changedSeason || oldWidget.selectedEpisode != widget.selectedEpisode) {
+      _rangeStart = null;
+    }
+    if (changedSeason) {
       // 换季同时清掉批量勾选：集号按季重新从 1 开始，保留会勾到新季的同号集。
       _downloadSelectMode = false;
       _downloadSelected.clear();
@@ -817,12 +818,61 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
       ..showSnackBar(SnackBar(content: Text('已加入下载 $queued 集')));
   }
 
+  // 切栏后继续用完整分集列表的下标，跨栏下载和播放不会误选同位置的集。
+  void _selectEpisode(int index) {
+    if (!_playableAt(index)) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('该集暂不可播放')));
+      return;
+    }
+    if (_downloadSelectMode) {
+      setState(() {
+        if (!_downloadSelected.add(index + 1)) {
+          _downloadSelected.remove(index + 1);
+        }
+      });
+      return;
+    }
+    widget.onSelect(index + 1);
+  }
+
+  void _selectRange(int start) {
+    setState(() => _rangeStart = start);
+  }
+
+  // 按完整列表的下标绑定播放与长按下载，遥控焦点跟随当前栏的首集。
+  Widget _buildEpisodeChip(int index, double width, bool first, bool canDownload) {
+    final int number = index + 1;
+    return _EpisodeChip(
+      width: width,
+      number: number,
+      selected: _downloadSelectMode
+          ? _downloadSelected.contains(number)
+          : number == widget.selectedEpisode,
+      enabled: _playableAt(index),
+      focusNode: first ? _firstEpisodeFocus : null,
+      onLongPress: canDownload ? () => _downloadAt(context, index) : null,
+      onTap: () => _selectEpisode(index),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: episodesPerPageNotifier,
+      builder: _buildSection,
+    );
+  }
+
+  Widget _buildSection(BuildContext context, int pageSize, Widget? child) {
     final int total = widget.episodes?.length ?? widget.fallbackEpisodes;
     final canDownload = !SourceId.isExternal(widget.drama.id);
-    final int visible =
-        _expanded || total <= _initialLimit ? total : _initialLimit;
+    final EpisodeRange range = EpisodeRange(
+      total: total,
+      pageSize: pageSize,
+      anchor: _rangeStart ?? widget.selectedEpisode - 1,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -886,6 +936,10 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
                 ),
               ),
             ),
+          if (range.count > 1) ...<Widget>[
+            EpisodeRangeTabs(range: range, onSelectStart: _selectRange),
+            const SizedBox(height: 12),
+          ],
           // 列数随可用宽度自适应，格子均摊余量，避免固定 44 宽时
           // 差几 dp 就少一整列、右侧堆出大块空档（issue #95）。
           LayoutBuilder(
@@ -901,35 +955,12 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
                 spacing: gap,
                 runSpacing: 8,
                 children: <Widget>[
-                  for (int index = 0; index < visible; index++)
-                    _EpisodeChip(
-                      width: chipWidth,
-                      number: index + 1,
-                  selected: _downloadSelectMode
-                      ? _downloadSelected.contains(index + 1)
-                      : index + 1 == widget.selectedEpisode,
-                  enabled: _playableAt(index),
-                  focusNode: index == 0 ? _firstEpisodeFocus : null,
-                  onLongPress: canDownload ? () => _downloadAt(context, index) : null,
-                  onTap: () {
-                    if (_downloadSelectMode) {
-                      setState(() {
-                        if (!_downloadSelected.add(index + 1)) {
-                          _downloadSelected.remove(index + 1);
-                        }
-                      });
-                      return;
-                    }
-                    if (!_playableAt(index)) {
-                      ScaffoldMessenger.of(context)
-                        ..hideCurrentSnackBar()
-                        ..showSnackBar(
-                          const SnackBar(content: Text('该集暂不可播放')),
-                        );
-                      return;
-                    }
-                    widget.onSelect(index + 1);
-                  },
+                  for (int index = range.start; index < range.end; index++)
+                    _buildEpisodeChip(
+                      index,
+                      chipWidth,
+                      index == range.start,
+                      canDownload,
                     ),
                 ],
               );
@@ -949,15 +980,6 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
               horizontalPadding: 20,
             ),
           ],
-        ],
-        if (total > visible) ...<Widget>[
-          const SizedBox(height: 10),
-          Center(
-            child: TextButton(
-              onPressed: () => setState(() => _expanded = true),
-              child: Text('展开全部 $total 集', style: const TextStyle(fontSize: 12.5)),
-            ),
-          ),
         ],
         const SizedBox(height: 16),
         AppPillButton(

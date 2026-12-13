@@ -1,3 +1,4 @@
+import 'package:apexduanju/app_state/playback_prefs.dart';
 import 'package:apexduanju/data/mock_data.dart';
 import 'package:apexduanju/models/playback.dart';
 import 'package:apexduanju/models/series_detail.dart';
@@ -41,6 +42,7 @@ void main() {
     WidgetTester tester, {
     required int episodeCount,
     required int seasonCount,
+    int selectedEpisode = 1,
     double width = 1280,
   }) async {
     tester.view.physicalSize = Size(width, 900);
@@ -58,7 +60,7 @@ void main() {
               episodes: makeEpisodes(episodeCount),
               isLoadingEpisodes: false,
               fallbackEpisodes: episodeCount,
-              selectedEpisode: 1,
+              selectedEpisode: selectedEpisode,
               onSelectEpisode: (_) {},
               seasons: makeSeasons(seasonCount),
               selectedSeasonIndex: 0,
@@ -140,6 +142,36 @@ void main() {
       reason: '区间栏 ↓ 交给当前页第一集',
     );
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('自定义每栏 10 集时定位到当前栏，遥控器可进入该栏的第一集', (WidgetTester tester) async {
+    episodesPerPageNotifier.value = 10;
+    addTearDown(() => episodesPerPageNotifier.value = kDefaultEpisodesPerPage);
+    // 进入宽屏双栏的最窄窗口为 840，详情页左右各留 28。
+    await pumpBody(
+      tester,
+      episodeCount: 68,
+      seasonCount: 2,
+      selectedEpisode: 65,
+      width: 840 - 56,
+    );
+    expect(find.text('61-68').hitTestable(), findsOneWidget);
+    expect(find.text('65'), findsOneWidget);
+    await tester.tap(find.text('51-60'));
+    await tester.pumpAndSettle();
+    expect(find.text('51'), findsOneWidget);
+    expect(find.text('65'), findsNothing);
+    await tester.tap(find.text('定位当前'));
+    await tester.pumpAndSettle();
+    expect(find.text('65'), findsOneWidget);
+
+    await focusOn(tester, find.text('第1季'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(hasFocus(tester, find.text('61-68')), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(hasFocus(tester, find.text('61')), isTrue);
   });
 
   testWidgets('换季后再按 ↓ 仍能落到新一季的第一集', (WidgetTester tester) async {

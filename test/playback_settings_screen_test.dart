@@ -10,6 +10,7 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     playbackRateNotifier.value = kDefaultPlaybackRate;
+    episodesPerPageNotifier.value = kDefaultEpisodesPerPage;
     preferredDefinitionNotifier.value = '';
     autoPlayNotifier.value = true;
     danmakuEnabledNotifier.value = true;
@@ -68,6 +69,47 @@ void main() {
     expect(preferredDefinitionNotifier.value, '1080p');
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('playback.definition.v1'), '1080p');
+  });
+
+  testWidgets('每栏集数默认 30，拒绝非法值并在重启时恢复自定义值', (WidgetTester tester) async {
+    await pumpScreen(tester);
+    expect(find.text('30 集'), findsOneWidget);
+    await tester.tap(find.text('每栏集数'));
+    await tester.pumpAndSettle();
+
+    // 错误输入不能关闭对话框或覆盖原值。
+    for (final String text in <String>['0', '101', '2.5', '-3', '']) {
+      await tester.enterText(find.byType(TextFormField), text);
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('请输入 1 到 100 的整数'), findsOneWidget);
+      expect(episodesPerPageNotifier.value, 30);
+    }
+
+    await tester.enterText(find.byType(TextFormField), '17');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('17 集'), findsOneWidget);
+    episodesPerPageNotifier.value = 30;
+    await loadPlaybackPrefs();
+    expect(episodesPerPageNotifier.value, 17);
+  });
+
+  test('每栏集数支持边界值，缓存类型或范围错误时只重置每栏集数', () async {
+    for (final int count in <int>[1, 100]) {
+      await saveEpisodesPerPage(count);
+      await loadPlaybackPrefs();
+      expect(episodesPerPageNotifier.value, count);
+    }
+    for (final Object count in <Object>[0, '17', 101]) {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'playback.episodesPerPage.v1': count,
+        'playback.autoPlay.v1': false,
+      });
+      await loadPlaybackPrefs();
+      expect(episodesPerPageNotifier.value, 30);
+      expect(autoPlayNotifier.value, isFalse);
+    }
   });
 
   testWidgets('自动连播开关写入全局偏好', (WidgetTester tester) async {

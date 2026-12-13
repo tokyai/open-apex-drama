@@ -24,9 +24,9 @@ class CategoryScreen extends ConsumerStatefulWidget {
 }
 
 class _CategoryScreenState extends ConsumerState<CategoryScreen> {
-  /// 筛选行收纳：默认只露出第一组（体裁），其余收起、可一键展开。
+  /// 筛选行收纳：默认展示第一组和已选组，包括最高热度所在的排序组。
   bool _filtersExpanded = false;
-  /// 各筛选组选中的 value 集合；缺失或为空表示该组停留在「全部」（第一项）。
+  /// 只记录手动选择。未选时排序取最高热度，其余组取全部。
   final Map<String, Set<String>> _selected = <String, Set<String>>{};
   /// 「加载更多」追加的后续页（firstPage 由 filterResultProvider 缓存）。
   List<Drama> _more = const <Drama>[];
@@ -111,14 +111,30 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     openSearch(context);
   }
 
-  /// 该组是否处于非「全部」的筛选状态（收纳时据此强制显示该组）。
-  bool _hasSelection(FilterGroupData group) {
-    return _selected[group.key]?.isNotEmpty ?? false;
+  /// 标签、标题和分页请求共用同一份选择。面板不提供热度时不附加排序。
+  Set<String> _valuesFor(FilterGroupData group) {
+    final Set<String>? selected = _selected[group.key];
+    if (selected != null) {
+      return selected;
+    }
+    if (group.key == 'sort') {
+      for (final (String label, String value) in group.options) {
+        if (value == 'hot_score' || (label == '最高热度' && value.isNotEmpty)) {
+          return <String>{value};
+        }
+      }
+    }
+    return const <String>{};
   }
 
-  /// 每组的选项列表：面板自带「全部」占位（首项 value 为空或 label 为「全部」）
-  /// 时直接使用；否则在头部补一颗 value='' 的「全部」chip（即默认选中的第一项）。
+  /// 排序单选，其余筛选组缺少「全部」时在首位补上。
   List<(String, String)> _optionsFor(FilterGroupData group) {
+    if (group.key == 'sort') {
+      return <(String, String)>[
+        for (final (String label, String value) in group.options)
+          if (value.isNotEmpty && label != '全部') (label, value),
+      ];
+    }
     if (group.options.isEmpty) {
       return const <(String, String)>[];
     }
@@ -134,18 +150,26 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   }
 
   bool _isSelected(FilterGroupData group, List<(String, String)> options, int index) {
-    final Set<String>? values = _selected[group.key];
-    if (values == null || values.isEmpty) {
-      return index == 0;
+    final Set<String> values = _valuesFor(group);
+    if (values.isEmpty) {
+      return group.key != 'sort' && index == 0;
     }
     return values.contains(options[index].$2);
   }
 
   void _toggle(FilterGroupData group, List<(String, String)> options, int index) {
     final String value = options[index].$2;
+    if (group.key == 'sort' && _valuesFor(group).contains(value)) {
+      return;
+    }
     setState(() {
       _resetPaging();
-      // 每组第一项是「全部」（value 为空）：点击即回到该组不筛选的状态。
+      // 排序的第一项也是有效选项，切换时替换上一次的排序。
+      if (group.key == 'sort') {
+        _selected[group.key] = <String>{value};
+        return;
+      }
+      // 其他组第一项为「全部」。
       if (index == 0 || value.isEmpty) {
         _selected.remove(group.key);
         return;
@@ -168,7 +192,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   String _selectionsKey(List<FilterGroupData> groups) {
     final List<String> pairs = <String>[];
     for (final FilterGroupData group in groups) {
-      final List<String> values = (_selected[group.key] ?? const <String>{})
+      final List<String> values = _valuesFor(group)
           .where((String value) => value.isNotEmpty)
           .toList()
         ..sort();
@@ -185,7 +209,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   String _selectionTitle(List<FilterGroupData> groups) {
     final List<String> labels = <String>[];
     for (final FilterGroupData group in groups) {
-      final Set<String> values = _selected[group.key] ?? const <String>{};
+      final Set<String> values = _valuesFor(group);
       for (final (String label, String value) in group.options) {
         if (value.isNotEmpty && values.contains(value)) {
           labels.add(label);
@@ -216,10 +240,11 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     final String selectionsKey = groups == null ? '' : _selectionsKey(groups);
     final bool showingAll = selectionsKey.isEmpty;
 
-    // 全部/筛选统一走筛选接口：空 selections 即全量真实短剧列表。
-    final AsyncValue<DramaPage> resultAsync = ref.watch(
-      filterResultProvider(selectionsKey),
-    );
+    // 等面板确定默认排序，避免首屏先发一次无排序的重复请求。面板失败仍可浏览。
+    final bool waitingForPanel = groups == null && panelAsync.isLoading;
+    final AsyncValue<DramaPage> resultAsync = waitingForPanel
+        ? const AsyncValue<DramaPage>.loading()
+        : ref.watch(filterResultProvider(selectionsKey));
     final DramaPage? firstPage = resultAsync.value;
     final List<Drama> dramas = _mergedDramas(firstPage, selectionsKey);
     final bool chained = _moreFor == selectionsKey;
@@ -533,7 +558,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
             : rows
                   .where(
                     (FilterGroupData group) =>
-                        group == rows.first || _hasSelection(group),
+                        group == rows.first || _valuesFor(group).isNotEmpty,
                   )
                   .toList();
         return Column(
@@ -586,7 +611,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
                   );
                 },
               ),
-            if (rows.length > 1)
+            if (_filtersExpanded || visible.length < rows.length)
               Align(
                 alignment: Alignment.centerLeft,
                 child: GestureDetector(

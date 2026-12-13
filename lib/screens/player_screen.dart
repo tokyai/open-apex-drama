@@ -43,6 +43,7 @@ import '../widgets/cast_control_sheet.dart';
 import '../widgets/cast_device_sheet.dart';
 import '../widgets/danmaku_layer.dart';
 import '../widgets/danmaku_settings.dart';
+import '../widgets/episode_ranges.dart';
 import '../widgets/player_actions_sheet.dart';
 import '../widgets/player_sheet_header.dart';
 import '../widgets/player_sleep_timer.dart';
@@ -5699,7 +5700,7 @@ class _AutoPlaySwitch extends StatelessWidget {
   }
 }
 
-/// 选集面板：季 chips + 分集网格。
+/// 选集面板：季、集号区间和分集网格。
 ///
 /// 点季只切换"当前要选哪一季的分集列表"，不立即换播放画面；
 /// 选中某一集后才把「季 + 集」一起交给播放页，避免误点季就跳走。
@@ -5738,7 +5739,12 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
   int _seasonToken = 0;
 
   /// 分集网格滚动控制器：打开面板时定位到当前集所在行。
-  final ScrollController _gridController = ScrollController();
+  final ScrollController _gridController = ScrollController(
+    keepScrollOffset: false,
+  );
+
+  /// 手动切到的区间首集下标。未手动切换时，按正在播放的集定位。
+  int? _rangeStart;
 
   /// 是否需要在下一次布局后把网格滚到当前集（首次打开 / 换季拉回数据）。
   bool _scrollToCurrentPending = false;
@@ -5776,6 +5782,11 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
     }
     final bool empty = season.episodeCount <= 0;
     setState(() {
+      // 空季不再发请求，也需要让上一季未完成的请求失效。
+      if (empty) {
+        _seasonToken++;
+      }
+      _rangeStart = null;
       _seriesId = season.seriesId;
       _episodes = const <EpisodeInfo>[];
       _error = empty ? '该季暂未开播，敬请期待' : null;
@@ -5825,7 +5836,7 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
 
   /// 把网格滚到当前集所在行并尽量居中；面板刚开时视口还没量好， clamp 兜底。
   void _scrollToCurrent(BuildContext gridContext, int row) {
-    if (!_gridController.hasClients || row < 0) {
+    if (!gridContext.mounted || !_gridController.hasClients || row < 0) {
       return;
     }
     final RenderBox? grid = gridContext.findRenderObject() as RenderBox?;
@@ -5844,10 +5855,33 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
     );
   }
 
+  // 点击区间只切换网格，不退出面板。其他栏从首行开始浏览。
+  void _selectRange(int start) {
+    setState(() {
+      _rangeStart = start;
+      _scrollToCurrentPending = true;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final double maxHeight = MediaQuery.sizeOf(context).height * 0.62;
+    return ValueListenableBuilder<int>(
+      valueListenable: episodesPerPageNotifier,
+      builder: _buildSheet,
+    );
+  }
+
+  Widget _buildSheet(BuildContext context, int pageSize, Widget? child) {
+    // 手机横屏有季和区间两排标签，给下面的集号网格留出滚动空间。
+    final double height = MediaQuery.sizeOf(context).height;
+    final double maxHeight = height < 480 ? height * 0.88 : height * 0.62;
     final bool sameSeason = _seriesId == widget.currentSeriesId;
+    final int currentIndex = sameSeason ? _indexOfNumber(widget.current) : 0;
+    final EpisodeRange range = EpisodeRange(
+      total: _episodes.length,
+      pageSize: pageSize,
+      anchor: _rangeStart ?? currentIndex,
+    );
     final String subtitle = _loading
         ? '加载中'
         : _episodes.isEmpty
@@ -5907,14 +5941,22 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
                   },
                 ),
               ),
-            Flexible(child: _buildBody(context, sameSeason)),
+            if (range.count > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: EpisodeRangeTabs(
+                  range: range,
+                  onSelectStart: _selectRange,
+                ),
+              ),
+            Flexible(child: _buildBody(range, sameSeason, currentIndex)),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildBody(BuildContext context, bool sameSeason) {
+  Widget _buildBody(EpisodeRange range, bool sameSeason, int currentIndex) {
     if (_loading) {
       return _hint('正在加载分集…');
     }
@@ -5930,10 +5972,12 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
         // 中等 7 列、手机 5 列，避免百集面板被巨格撑爆。
         final double width = box.maxWidth;
         final int columns = width >= 560 ? 10 : (width >= 380 ? 7 : 5);
-        // 当前集所在行：打开面板时把网格滚过去，省得百集剧翻半天。
-        final int currentRow = sameSeason && widget.current > 0
-            ? _indexOfNumber(widget.current) ~/ columns
-            : -1;
+        // 行号按栏内下标计算，后面的区间也能准确定位到当前集。
+        final bool inRange =
+            currentIndex >= range.start && currentIndex < range.end;
+        final int currentRow = inRange
+            ? (currentIndex - range.start) ~/ columns
+            : 0;
         if (_scrollToCurrentPending) {
           _scrollToCurrentPending = false;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -5949,9 +5993,9 @@ class _EpisodeSheetState extends State<_EpisodeSheet> {
             crossAxisSpacing: 7,
             childAspectRatio: 1.6,
           ),
-          itemCount: _episodes.length,
+          itemCount: range.end - range.start,
           itemBuilder: (BuildContext context, int index) {
-            final EpisodeInfo episode = _episodes[index];
+            final EpisodeInfo episode = _episodes[range.start + index];
             final bool selected =
                 sameSeason && episode.number == widget.current;
             // 服务端禁止播放的分集不可选，避免点了才失败。

@@ -6,17 +6,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as media;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:apexduanju/app_state/playback_prefs.dart';
 import 'package:apexduanju/app_state/search_history.dart';
 import 'package:apexduanju/data/local/watch_store.dart';
 import 'package:apexduanju/data/mock_data.dart';
 import 'package:apexduanju/data/repository/mock_repositories.dart';
 import 'package:apexduanju/data/repository/repositories.dart';
+import 'package:apexduanju/models/catalog.dart';
 import 'package:apexduanju/models/danmaku_cue.dart';
 import 'package:apexduanju/models/drama.dart';
 import 'package:apexduanju/models/playback.dart';
 import 'package:apexduanju/models/series_detail.dart';
 import 'package:apexduanju/player/player_environment.dart';
 import 'package:apexduanju/providers/data_providers.dart';
+import 'package:apexduanju/providers/watch_providers.dart';
 import 'package:apexduanju/screens/category_screen.dart';
 import 'package:apexduanju/screens/downloads_screen.dart';
 import 'package:apexduanju/screens/drama_detail_screen.dart';
@@ -55,6 +58,7 @@ void main() {
     double textScale = 1,
     PlaybackRepository? playbackRepository,
     CatalogRepository? catalogRepository,
+    WatchStore? watchStore,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -63,6 +67,8 @@ void main() {
       ProviderScope(
         // 布局测试固定走 mock 数据源，避免测试环境触碰网络与原生 SDK。
         overrides: [
+          if (watchStore != null)
+            watchStoreProvider.overrideWith((ref) async => watchStore),
           catalogRepositoryProvider.overrideWithValue(
             catalogRepository ?? MockCatalogRepository(),
           ),
@@ -90,6 +96,8 @@ void main() {
         ),
       ),
     );
+    // 分类先根据面板选择默认排序，下一帧才会发出列表请求。
+    await tester.pump();
     // mock 仓库带 350ms 人为延迟；pumpAndSettle 不会推进无帧调度的假时钟，
     // 需显式推进时间让异步数据落地。
     await tester.pump(const Duration(milliseconds: 500));
@@ -198,24 +206,75 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('detail folds episode grid to the first 20', (
+  testWidgets('手机详情按 30 集分栏，末栏不超出总集数，批量下载保留跨栏勾选', (
     WidgetTester tester,
   ) async {
     await pumpScreen(
       tester,
       DramaDetailScreen(drama: mockHero),
       size: const Size(390, 844),
-      playbackRepository: _ThirtyEpisodePlaybackRepository(),
+      playbackRepository: _LongDramaPlaybackRepository(),
     );
 
-    expect(find.text('20'), findsOneWidget);
-    expect(find.text('21'), findsNothing);
-    expect(find.textContaining('展开全部'), findsOneWidget);
-
-    await tester.tap(find.textContaining('展开全部'));
+    expect(find.text('1-30'), findsOneWidget);
+    expect(find.text('30'), findsOneWidget);
+    expect(find.text('31'), findsNothing);
+    expect(find.textContaining('展开全部'), findsNothing);
+    await tester.tap(find.text('批量下载'));
     await tester.pumpAndSettle();
-    expect(find.text('21'), findsOneWidget);
+    await tester.tap(find.text('1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('31-60'));
+    await tester.pumpAndSettle();
+    expect(find.text('30'), findsNothing);
+    expect(find.text('31'), findsOneWidget);
+    expect(find.text('60'), findsOneWidget);
+    expect(find.text('61'), findsNothing);
+    await tester.tap(find.text('31'));
+    await tester.pumpAndSettle();
+    expect(find.text('下载选中的 2 集'), findsOneWidget);
+
+    await tester.tap(find.text('61-65'));
+    await tester.pumpAndSettle();
+    expect(find.text('60'), findsNothing);
+    expect(find.text('61'), findsOneWidget);
+    expect(find.text('65'), findsOneWidget);
+    expect(find.text('66'), findsNothing);
+    expect(find.text('下载选中的 2 集'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('手机详情按续播集定位，修改每栏数量后重新分栏', (WidgetTester tester) async {
+    final WatchSnapshot progress = WatchSnapshot(
+      seriesId: mockHero.id,
+      title: mockHero.title,
+      category: mockHero.category,
+      kind: mockHero.kind,
+      episodes: 65,
+      coverColorsSeed: mockHero.id,
+      lastEpisodeNumber: 62,
+      lastWatchAt: 2000,
+    );
+    addTearDown(() => episodesPerPageNotifier.value = kDefaultEpisodesPerPage);
+    await pumpScreen(
+      tester,
+      DramaDetailScreen(drama: mockHero),
+      size: const Size(390, 844),
+      playbackRepository: _LongDramaPlaybackRepository(),
+      watchStore: WatchStore.inMemory(history: <WatchSnapshot>[progress]),
+    );
+    expect(find.text('62'), findsOneWidget);
+    expect(find.text('60'), findsNothing);
+
+    episodesPerPageNotifier.value = 5;
+    await tester.pumpAndSettle();
+    expect(find.text('61-65').hitTestable(), findsOneWidget);
+    expect(find.text('62'), findsOneWidget);
+    episodesPerPageNotifier.value = 65;
+    await tester.pumpAndSettle();
+    expect(find.text('61-65'), findsNothing);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('65'), findsOneWidget);
   });
 
   testWidgets('settings header back button hugs the left edge', (
@@ -646,6 +705,34 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('红果首屏和翻页使用最高热度，切换排序时保留题材多选', (WidgetTester tester) async {
+    final _HotCatalog catalog = _HotCatalog();
+    await pumpScreen(
+      tester,
+      const Scaffold(body: CategoryScreen()),
+      size: const Size(390, 844),
+      catalogRepository: catalog,
+    );
+
+    // 排序组不是第一组，收起时仍要露出默认选中的标签。
+    final Finder hot = find.widgetWithText(SoftChip, '最高热度');
+    expect(tester.widget<SoftChip>(hot).selected, isTrue);
+    expect(catalog.calls, <String>['hot_score/']);
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(catalog.calls.last, 'hot_score/next');
+
+    await tester.tap(find.text('都市'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('古装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('最新上架'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SoftChip>(hot).selected, isFalse);
+    expect(catalog.calls.last, 'online_time/');
+    expect(catalog.genres, unorderedEquals(<String>['都市', '古装']));
+  });
 
   testWidgets('category screen appends the next filter page', (
     WidgetTester tester,
@@ -1620,12 +1707,49 @@ void main() {
   });
 }
 
-/// 详情页折叠测试用：固定返回 30 集，避免 mock 数据只有 3 集。
-class _ThirtyEpisodePlaybackRepository implements PlaybackRepository {
+/// 模拟红果排序行，记录首页和续页实际收到的排序参数。
+class _HotCatalog extends MockCatalogRepository {
+  final List<String> calls = <String>[];
+  List<String>? genres;
+
+  @override
+  Future<List<FilterGroupData>> filterPanel() async {
+    return const <FilterGroupData>[
+      FilterGroupData(
+        key: 'genre',
+        name: '题材',
+        options: [('都市', '都市'), ('古装', '古装')],
+      ),
+      FilterGroupData(
+        key: 'sort',
+        name: '推荐',
+        options: [('最新上架', 'online_time'), ('最高热度', 'hot_score')],
+      ),
+    ];
+  }
+
+  @override
+  Future<DramaPage> filter({
+    Map<String, List<String>>? selections,
+    String cursor = '',
+  }) async {
+    final String? sort = selections?['sort']?.join(',');
+    calls.add('$sort/$cursor');
+    genres = selections?['genre'];
+    return DramaPage(
+      items: <Drama>[mockHero],
+      cursor: 'next',
+      hasMore: cursor.isEmpty,
+    );
+  }
+}
+
+/// 固定返回 65 集，覆盖两整栏和不足一栏的尾部。
+class _LongDramaPlaybackRepository implements PlaybackRepository {
   @override
   Future<List<EpisodeInfo>> episodes(String seriesId) async {
     return List<EpisodeInfo>.generate(
-      30,
+      65,
       (int i) => EpisodeInfo(
         id: '$seriesId-ep${i + 1}',
         seriesId: seriesId,
