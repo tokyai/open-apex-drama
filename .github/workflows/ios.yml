@@ -20,31 +20,50 @@ jobs:
         with:
           persist-credentials: false
 
-      # Gradle 在没有 key.properties 时用标准测试签名。固定同一把 Key 才能覆盖安装。
-      - name: 恢复 Android 测试 Key
-        env:
-          TEST_KEY: ${{ secrets.ANDROID_TEST_KEYSTORE_BASE64 }}
-        run: |
-          umask 077
-          mkdir -p "$HOME/.android"
-          base64 --decode <<< "${TEST_KEY:?请配置 ANDROID_TEST_KEYSTORE_BASE64}" > "$HOME/.android/debug.keystore"
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      # 默认 debug 路径可能由 runner 另行生成，显式指定本次构建的测试签名。
+      - name: 恢复 Android 测试 Key
+        env:
+          TEST_KEY: ${{ secrets.ANDROID_TEST_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          umask 077
+          keystore="$RUNNER_TEMP/mobile-test.keystore"
+          base64 --decode <<< "${TEST_KEY:?请配置 ANDROID_TEST_KEYSTORE_BASE64}" > "$keystore"
+          # Android 标准调试密钥的固定别名和口令，仅用于此手动测试流程。
+          keytool -exportcert -keystore "$keystore" -alias AndroidDebugKey -storepass android \
+            -file "$RUNNER_TEMP/mobile-test.cer"
+          cat > android/key.properties <<EOF
+          storeFile=$keystore
+          storePassword=android
+          keyAlias=AndroidDebugKey
+          keyPassword=android
+          EOF
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
 
       - name: 构建 ARM64 和 ARM32 APK
+        shell: bash
         run: |
           flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64
+          # 逐包核对证书，防止意外签成临时密钥后无法覆盖升级。
+          expected=$(sha256sum "$RUNNER_TEMP/mobile-test.cer" | cut -d ' ' -f 1)
           version=$(awk -F'[ +]+' '/^version:/ {print $2}' pubspec.yaml)
           mkdir out
           for abi in arm64-v8a armeabi-v7a; do
-            mv "build/app/outputs/flutter-apk/app-$abi-release.apk" "out/ApexDrama-v$version-$abi.apk"
+            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            certs=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
+            if ! grep -Fxiq "Signer #1 certificate SHA-256 digest: $expected" <<< "$certs"; then
+              echo "::error::$abi APK 与配置的测试签名不一致，已停止发布"
+              exit 1
+            fi
+            mv "$apk" "out/ApexDrama-v$version-$abi.apk"
           done
 
       - name: 发布测试 APK 到 Releases
