@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -49,21 +51,23 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     _loadVersion();
   }
 
-  String get _updateTitle => coreUpdatesSupported ? '检查核心更新' : '检查更新';
+  String get _appUpdateTitle =>
+      Platform.isAndroid || Platform.isIOS ? '检查应用更新' : '检查更新';
 
   /// 「我的」页快捷检查更新（与设置页共用同一弹窗与提示逻辑）。
-  Future<void> _checkUpdate() async {
-    if (_checkingUpdate || (!coreUpdatesSupported && _version.isEmpty)) {
+  Future<void> _checkUpdate({bool core = false}) async {
+    if (_checkingUpdate || (!core && _version.isEmpty)) {
       return;
     }
     setState(() => _checkingUpdate = true);
-    if (coreUpdatesSupported) {
-      await checkCoreUpdate(context);
-    } else {
-      await UpdatePrompt.check(context, currentVersion: _version);
-    }
-    if (mounted) {
-      setState(() => _checkingUpdate = false);
+    try {
+      if (core) {
+        await checkCoreUpdate(context);
+      } else {
+        await UpdatePrompt.check(context, currentVersion: _version);
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
     }
   }
 
@@ -236,12 +240,21 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       onOpenCategory: widget.onOpenCategory,
                     ),
                     const SizedBox(height: 24),
-                    if (coreUpdatesSupported || UpdateService.isSupported) ...<Widget>[
+                    if (UpdateService.isSupported) ...<Widget>[
                       AppPillButton(
                         icon: Icons.system_update_rounded,
-                        label: _checkingUpdate ? '正在检查更新…' : _updateTitle,
+                        label: _checkingUpdate ? '正在检查更新…' : _appUpdateTitle,
                         expand: true,
-                        onPressed: _checkingUpdate ? null : _checkUpdate,
+                        onPressed: _checkingUpdate ? null : () => _checkUpdate(),
+                      ),
+                    ],
+                    if (coreUpdatesSupported) ...<Widget>[
+                      const SizedBox(height: 12),
+                      AppPillButton(
+                        icon: Icons.memory_rounded,
+                        label: '检查核心更新',
+                        expand: true,
+                        onPressed: _checkingUpdate ? null : () => _checkUpdate(core: true),
                       ),
                     ],
                     const SizedBox(height: 12),

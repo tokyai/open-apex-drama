@@ -172,8 +172,7 @@ enum UpdateTarget {
   /// `updates.json` 的 `downloads` 里该平台的 key。
   final String manifestKey;
 
-  /// 按 dart:io 的平台分支判断；非桌面一律按 Android 处理（iOS 没有
-  /// 应用内更新，走的是同一个 apk 命名回落，与改动前一致）。
+  /// 仅供旧版 GitHub 资产路径使用。移动端从独立的发布清单选包。
   static UpdateTarget current({
     required bool isWindows,
     required bool isMacos,

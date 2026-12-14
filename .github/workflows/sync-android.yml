@@ -1,0 +1,74 @@
+# SHIXIAOYANG，2026/12/14。同步已发布的原包，预发布转正时不重建、不改 tag。
+name: Sync Android OTA
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      APEX_DEPLOY_KEY:
+        required: true
+      APEX_KNOWN_HOSTS:
+        required: true
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已正式发布的 tag，例如 v1.9.2
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.repository == 'Sxuan-Coder/open-apex-drama' && vars.APEX_SSH_HOST != ''
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 转正说明在原预发布 tag 之后才合入主分支。
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Verify stable release and signed assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_CERT: ${{ vars.APEX_ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]$ ]]
+          [[ "$EXPECTED_CERT" =~ ^[a-fA-F0-9]{64}$ ]] || { echo '缺少正式签名指纹 APEX_ANDROID_CERT_SHA256'; exit 1; }
+          stable=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
+          [[ "$stable" == true ]]
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "ApexDrama-$TAG-arm64-v8a.apk" --pattern "ApexDrama-$TAG-armeabi-v7a.apk"
+          for abi in arm64-v8a armeabi-v7a; do
+            apk="dist/ApexDrama-$TAG-$abi.apk"
+            certs=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
+            grep -Eq '^Signer #1 certificate DN: CN=ApexDrama(,|$)' <<< "$certs"
+            grep -Fxiq "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" <<< "$certs"
+            info=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")
+            grep -Fq "package: name='com.apex.apexduanju' " <<< "$info"
+            grep -Fq "versionName='${TAG#v}'" <<< "$info"
+          done
+      - name: Upload and activate Android OTA
+        env:
+          APP_UPDATE_URL: ${{ vars.APP_UPDATE_URL }}
+          APEX_SSH_HOST: ${{ vars.APEX_SSH_HOST }}
+          APEX_SSH_PORT: ${{ vars.APEX_SSH_PORT }}
+          APEX_APP_ROOT: ${{ vars.APEX_APP_ROOT }}
+          DEPLOY_KEY: ${{ secrets.APEX_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.APEX_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "${DEPLOY_KEY:?Missing deployment key}" > ~/.ssh/id_ed25519
+          printf '%s\n' "${KNOWN_HOSTS:?Missing pinned SSH host}" > ~/.ssh/known_hosts
+          unset DEPLOY_KEY KNOWN_HOSTS
+          python3 tool/publish_mobile.py --android "${TAG#v}" --dist dist --publish

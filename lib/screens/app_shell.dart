@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -37,6 +38,8 @@ class _AppShellState extends ConsumerState<AppShell> {
   static const double _wideLayoutBreakpoint = 720;
 
   int _index = 0;
+  AppLifecycleListener? _updateListener;
+  DateTime? _lastCheck;
   FollowingTab _followingTab = FollowingTab.continueWatching;
 
   /// 导航条目的焦点节点：TV 端「返回」要把焦点逐级收回导航用。
@@ -58,6 +61,7 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   @override
   void dispose() {
+    _updateListener?.dispose();
     FocusManager.instance.removeHighlightModeListener(_onHighlightModeChanged);
     for (final FocusNode node in _navNodes) {
       node.dispose();
@@ -105,11 +109,13 @@ class _AppShellState extends ConsumerState<AppShell> {
     // 触屏与遥控器来回切换时要重建：否则上一次遥控留下的 _navHasFocus
     // 会一直压着信息流的 active，切回触屏后仍然是暂停状态。
     FocusManager.instance.addHighlightModeListener(_onHighlightModeChanged);
+    // 从安装授权页返回也会触发 onResume，避免重复检查打断安装。
+    if (Platform.isAndroid || Platform.isIOS) {
+      _updateListener = AppLifecycleListener(onResume: _startupUpdateCheck);
+    }
     // 启动默认检查更新：静默模式（失败/已是最新不提示，仅发现新版弹窗）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && coreUpdatesSupported) {
-        unawaited(checkCoreUpdate(context, silent: true));
-      } else if (mounted && UpdateService.isSupported) {
+      if (mounted && UpdateService.isSupported) {
         unawaited(_startupUpdateCheck());
       }
       if (WebDavSyncController.isSupported) {
@@ -133,18 +139,30 @@ class _AppShellState extends ConsumerState<AppShell> {
     }
   }
 
-  // 其他平台没有 Android 核心宿主，保留原来的应用升级通道。
+  // 整包优先，服务不可达或没有弹窗时仍允许 Android 检查核心。
   Future<void> _startupUpdateCheck() async {
+    if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+    final now = DateTime.now();
+    final last = _lastCheck;
+    if (last != null && now.difference(last) < const Duration(hours: 4)) return;
+    _lastCheck = now;
+    var prompted = false;
     try {
-      final PackageInfo info = await PackageInfo.fromPlatform();
-      if (!mounted) {
-        return;
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      if (!Platform.isAndroid && !Platform.isIOS) {
+        unawaited(UpdateMirrorProbe.warmUp(currentVersion: info.version));
       }
-      // 后台测速下载镜像，不阻塞启动和更新检查；结果供后续下载排序。
-      unawaited(UpdateMirrorProbe.warmUp(currentVersion: info.version));
-      await UpdatePrompt.check(context, currentVersion: info.version, silent: true);
+      prompted = await UpdatePrompt.check(
+        context,
+        currentVersion: info.version,
+        silent: true,
+      );
     } catch (_) {
-      // 插件未注册（测试环境）等情况：静默跳过。
+      // 版本或偏好插件异常不能阻断独立的核心检查。
+    }
+    if (mounted && !prompted && coreUpdatesSupported) {
+      await checkCoreUpdate(context, silent: true);
     }
   }
 

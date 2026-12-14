@@ -88,12 +88,16 @@ jobs:
       - name: Build APKs
         # 核心公钥和分发地址是可选仓库变量。核心签名私钥不进入 APK 构建环境。
         env:
+          APP_UPDATE_URL: ${{ vars.APP_UPDATE_URL }}
           CORE_UPDATE_URL: ${{ vars.CORE_UPDATE_URL }}
           CORE_PREVIEW_URL: ${{ vars.CORE_PREVIEW_URL }}
           CORE_UPDATE_PUBLIC_KEY: ${{ vars.CORE_UPDATE_PUBLIC_KEY }}
         run: |
           # 未配置的仓库变量不能用空值覆盖应用内置的地址和公钥。
           defines=()
+          if [[ -n "$APP_UPDATE_URL" ]]; then
+            defines+=(--dart-define="APP_UPDATE_URL=$APP_UPDATE_URL")
+          fi
           if [[ -n "$CORE_UPDATE_URL" ]]; then
             defines+=(--dart-define="CORE_UPDATE_URL=$CORE_UPDATE_URL")
           fi
@@ -109,6 +113,12 @@ jobs:
         run: |
           mkdir -p out
           ver="${{ steps.v.outputs.name }}"
+          # 进入 OTA 分发前先核对两个分包均使用仓库规定的正式签名。
+          for abi in arm64-v8a armeabi-v7a; do
+            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            certs=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
+            grep -Eq '^Signer #1 certificate DN: CN=ApexDrama(,|$)' <<< "$certs"
+          done
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "out/ApexDrama-v${ver}-arm64-v8a.apk"
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "out/ApexDrama-v${ver}-armeabi-v7a.apk"
           ls -la out
@@ -265,7 +275,14 @@ jobs:
       - run: flutter pub get
 
       - name: Build iOS (release, no codesign)
-        run: flutter build ios --release --no-codesign
+        env:
+          APP_UPDATE_URL: ${{ vars.APP_UPDATE_URL }}
+        run: |
+          defines=()
+          if [[ -n "$APP_UPDATE_URL" ]]; then
+            defines+=(--dart-define="APP_UPDATE_URL=$APP_UPDATE_URL")
+          fi
+          flutter build ios --release --no-codesign "${defines[@]}"
 
       - name: Stage unsigned IPA
         run: |
@@ -364,6 +381,9 @@ jobs:
 
   publish:
     name: Publish release
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      version: ${{ steps.v.outputs.name }}
     needs: [android, windows, macos, ios, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -520,3 +540,14 @@ jobs:
               --prerelease \
               "${assets[@]}"
           fi
+
+  # 使用默认 GITHUB_TOKEN 创建的 Release 由本工作流直接同步。
+  sync-android:
+    needs: publish
+    if: github.repository == 'Sxuan-Coder/open-apex-drama' && needs.publish.outputs.mode == 'stable' && vars.APEX_SSH_HOST != ''
+    uses: ./.github/workflows/sync-android.yml
+    with:
+      tag: v${{ needs.publish.outputs.version }}
+    secrets:
+      APEX_DEPLOY_KEY: ${{ secrets.APEX_DEPLOY_KEY }}
+      APEX_KNOWN_HOSTS: ${{ secrets.APEX_KNOWN_HOSTS }}

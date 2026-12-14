@@ -1,13 +1,16 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:apexduanju/app_state/update_channel_prefs.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'mobile_release.dart';
 import 'update_manifest.dart';
 
-/// GitHub Release 检查更新。
+/// 移动端读取独立发布清单，桌面端保留 GitHub Release 检查。
 ///
 /// Release 仓库（公开）：Sxuan-Coder/open-apex-drama——存放各平台安装包
 /// （Android APK / Windows zip 等）与更新说明，代码在私有仓库。
@@ -108,6 +111,10 @@ class UpdateService {
     if (!isSupported) {
       return null;
     }
+    // 私人 OTA 和分 ABI APK 必须绕过旧版 GitHub 缓存，避免 iOS 误取 APK。
+    if (targetOverride == null && (Platform.isIOS || Platform.isAndroid)) {
+      return _checkMobile(currentVersion);
+    }
     final UpdateTarget target = targetOverride ?? _currentTarget();
     if (useCache) {
       final UpdateInfo? cached = await _readCache(currentVersion, channel);
@@ -156,6 +163,39 @@ class UpdateService {
         rethrow;
       }
       throw const UpdateException('网络异常，请稍后重试');
+    }
+  }
+
+  static Future<UpdateInfo?> _checkMobile(String currentVersion) async {
+    const bridge = MethodChannel('apexduanju/install');
+    final ios = Platform.isIOS;
+    final profile = ios
+        ? await bridge.invokeMethod<String>('profileDigest')
+        : null;
+    try {
+      final root = MobileRelease.directory(ios: ios, profile: profile);
+      final asset = ios ? 'ios' : MobileRelease.androidAbi(Abi.current());
+      final data = await _fetchJson(
+        root.resolve('latest.json').toString(),
+        mobile: true,
+      );
+      if (data == null) throw const UpdateException('无法获取应用更新清单');
+      if (data['available'] == false) return null;
+      final release = MobileRelease.parse(
+        data,
+        root,
+        currentVersion,
+        asset: asset,
+      );
+      if (release == null) return null;
+      return UpdateInfo(
+        version: release.version,
+        notes: release.notes,
+        downloadUrl: release.url.toString(),
+        mobile: release,
+      );
+    } on FormatException catch (error) {
+      throw UpdateException(error.message);
     }
   }
 
@@ -275,8 +315,7 @@ class UpdateService {
           continue;
         }
         final Map<String, dynamic> entry = item.cast<String, dynamic>();
-        final String tag =
-            (entry['tag_name'] as String?)?.trim() ?? '';
+        final String tag = (entry['tag_name'] as String?)?.trim() ?? '';
         final String version = tag.replaceFirst(RegExp('^v'), '');
         if (!versionPattern.hasMatch(version)) {
           continue;
@@ -296,20 +335,22 @@ class UpdateService {
         bestVersion,
         currentVersion,
       );
-      String downloadUrl = _pickApkUrl(best['assets'] as List<dynamic>?, target);
+      String downloadUrl = _pickApkUrl(
+        best['assets'] as List<dynamic>?,
+        target,
+      );
       // 资产没匹配上时 _pickApkUrl 回退 /releases/latest——latest 页
       // 永远不含预发布包，用户会「点进去下载不到」。预发布场景改回
       // 该版本自己的 Release 页。
       if (downloadUrl == _releasePageUrl()) {
-        downloadUrl = 'https://github.com/$_owner/$_repo/releases/tag/v$bestVersion';
+        downloadUrl =
+            'https://github.com/$_owner/$_repo/releases/tag/v$bestVersion';
       }
       final UpdateInfo info = UpdateInfo(
         version: bestVersion,
         notes: (best['body'] as String?)?.trim() ?? '',
         downloadUrl: downloadUrl,
-        publishedAt: DateTime.tryParse(
-          best['published_at'] as String? ?? '',
-        ),
+        publishedAt: DateTime.tryParse(best['published_at'] as String? ?? ''),
         isPrerelease: best['prerelease'] == true,
       );
       await _writeCache(info, newer: newer, channel: channel);
@@ -378,7 +419,10 @@ class UpdateService {
   }
 
   /// 单个清单地址：6s 连接、8s 读超时；非 200 / 非 JSON / 过大都算失败。
-  static Future<Map<String, dynamic>?> _fetchJson(String url) async {
+  static Future<Map<String, dynamic>?> _fetchJson(
+    String url, {
+    bool mobile = false,
+  }) async {
     final HttpClient client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 6);
     try {
@@ -387,22 +431,32 @@ class UpdateService {
           .timeout(_manifestTimeout);
       request.headers.set(HttpHeaders.userAgentHeader, 'ApexDrama-App');
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (mobile) {
+        request.followRedirects = false;
+        request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      }
       final HttpClientResponse response = await request.close().timeout(
         _manifestTimeout,
       );
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>().catchError((Object _) => response);
+      // 新通道可能尚未发布首个版本，204 表示服务可用且无需提示。
+      if (mobile && response.statusCode == HttpStatus.noContent) {
+        return const {'available': false};
+      }
+      if (response.statusCode != HttpStatus.ok ||
+          response.contentLength > _maxManifestBytes) {
         return null;
       }
-      if (response.contentLength > _maxManifestBytes) {
-        await response.drain<void>().catchError((Object _) => response);
-        return null;
-      }
-      final String body = await response
-          .transform(utf8.decoder)
-          .join()
+      // 分块响应可能没有 Content-Length，读取时也要限制总量和总时长。
+      final bytes = <int>[];
+      await response
+          .forEach((chunk) {
+            if (bytes.length + chunk.length > _maxManifestBytes) {
+              throw const FormatException('更新清单过大');
+            }
+            bytes.addAll(chunk);
+          })
           .timeout(_manifestTimeout);
-      final Object? decoded = jsonDecode(body);
+      final Object? decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is Map<String, dynamic>) {
         return decoded;
       }
@@ -441,8 +495,7 @@ class UpdateService {
     if (!_isFresh(prefs, channel)) {
       return null;
     }
-    final String version =
-        prefs.getString(_cacheKey(_cVersion, channel)) ?? '';
+    final String version = prefs.getString(_cacheKey(_cVersion, channel)) ?? '';
     final String url = prefs.getString(_cacheKey(_cUrl, channel)) ?? '';
     // 「已是最新」缓存只写版本号、不写下载地址。不能把它当成可更新
     // 结果：用户降级后旧版本号仍大于当前版本，会弹出一个没有下载地址
@@ -475,8 +528,7 @@ class UpdateService {
     if (!_isFresh(prefs, channel)) {
       return null;
     }
-    final String version =
-        prefs.getString(_cacheKey(_cVersion, channel)) ?? '';
+    final String version = prefs.getString(_cacheKey(_cVersion, channel)) ?? '';
     if (version.isEmpty) {
       return null;
     }
@@ -484,13 +536,11 @@ class UpdateService {
   }
 
   static bool _isFresh(SharedPreferences prefs, UpdateChannel channel) {
-    final int checkedAt =
-        prefs.getInt(_cacheKey(_cCheckedAt, channel)) ?? 0;
+    final int checkedAt = prefs.getInt(_cacheKey(_cCheckedAt, channel)) ?? 0;
     if (checkedAt <= 0) {
       return false;
     }
-    final int elapsed =
-        DateTime.now().millisecondsSinceEpoch - checkedAt;
+    final int elapsed = DateTime.now().millisecondsSinceEpoch - checkedAt;
     return elapsed >= 0 && elapsed < _cacheWindow.inMilliseconds;
   }
 
@@ -660,6 +710,7 @@ class UpdateInfo {
     required this.downloadUrl,
     this.publishedAt,
     this.isPrerelease = false,
+    this.mobile,
   });
 
   /// 新版本号（tag 去掉 v 前缀），如 1.0.1。
@@ -675,6 +726,7 @@ class UpdateInfo {
 
   /// 是否为 GitHub prerelease Release（预发布通道才会为 true）。
   final bool isPrerelease;
+  final MobileRelease? mobile;
 }
 
 /// 检查失败（网络不可达 / 服务异常）。

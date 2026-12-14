@@ -10,18 +10,22 @@ import android.os.Build
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 /**
- * 仅用于应用内更新：查询「安装未知应用」授权状态并跳转授权页。
+ * 应用内更新：验证 APK，并在安装授权页返回后通知 Flutter。
  * 实际安装仍交给系统安装器（open_filex 拉起）。
  * 另有设备环境通道：区分安卓手机 / 平板与电视 / 盒子（电视遥控模式默认值）。
  */
 class MainActivity : FlutterActivity() {
     private var coreRuntime: CoreRuntime? = null
+    private var permissionResult: MethodChannel.Result? = null
     private var posters: HuangguoPosters? = null
 
     private companion object {
+        const val INSTALL_PERMISSION = 7214
         const val CHANNEL = "apexduanju/install"
         const val DEVICE_CHANNEL = "apexduanju/device"
     }
@@ -36,7 +40,8 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "canRequestPackageInstalls" -> result.success(canRequestPackageInstalls())
-                    "openInstallSettings" -> result.success(openInstallSettings())
+                    "openInstallSettings" -> openInstallSettings(result)
+                    "verifyApk" -> verifyApk(call, result)
                     else -> result.notImplemented()
                 }
             }
@@ -51,6 +56,8 @@ class MainActivity : FlutterActivity() {
 
     /** 解绑当前 Activity 的海报请求，避免复用引擎时持有旧页面。 */
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        permissionResult?.success(false)
+        permissionResult = null
         coreRuntime?.dispose()
         coreRuntime = null
         posters?.dispose()
@@ -72,21 +79,67 @@ class MainActivity : FlutterActivity() {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
             packageManager.canRequestPackageInstalls()
 
-    /** 打开本应用的「安装未知应用」设置页；无法打开返回 false。 */
-    private fun openInstallSettings(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return false
+    // 授权结果异步返回，系统设置页可能不返回 RESULT_OK，必须重新查询实际权限。
+    private fun openInstallSettings(result: MethodChannel.Result) {
+        if (canRequestPackageInstalls() || permissionResult != null) {
+            result.success(canRequestPackageInstalls())
+            return
         }
-        return try {
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:$packageName"),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-            true
-        } catch (_: Exception) {
-            false
+        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+        try {
+            permissionResult = result
+            startActivityForResult(intent, INSTALL_PERMISSION)
+        } catch (_: android.content.ActivityNotFoundException) {
+            permissionResult = null
+            result.success(false)
+        } catch (_: SecurityException) {
+            permissionResult = null
+            result.success(false)
         }
+    }
+
+    /** 仅接管安装授权请求，其他插件的回调继续交给 Flutter。 */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != INSTALL_PERMISSION) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        permissionResult?.success(canRequestPackageInstalls())
+        permissionResult = null
+    }
+
+    // 摘要和 APK 验签涉及大文件，在单次工作线程中完成，完成后线程退出。
+    private fun verifyApk(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("path") ?: return result.success(false)
+        val version = call.argument<String>("version") ?: return result.success(false)
+        val hash = call.argument<String>("sha256") ?: return result.success(false)
+        Thread {
+            val valid = try {
+                matchesInstalledApp(File(path), version, hash)
+            } catch (_: Exception) {
+                // 缓存丢失、损坏或无法读取时都禁止安装。
+                false
+            }
+            deliverVerification(result, valid)
+        }.start()
+    }
+
+    private fun deliverVerification(result: MethodChannel.Result, valid: Boolean) {
+        runOnUiThread { result.success(valid) }
+    }
+
+    // 固定正式签名，不接受来自更新服务器的签名白名单。旧系统也能读取 signatures。
+    @Suppress("DEPRECATION")
+    private fun matchesInstalledApp(file: File, version: String, hash: String): Boolean {
+        if (file.canonicalFile.parentFile != cacheDir.canonicalFile || !file.name.endsWith(".apk")) return false
+        if (CoreTrust.sha256(file) != hash) return false
+        val flags = PackageManager.GET_SIGNATURES
+        val installed = packageManager.getPackageInfo(packageName, flags)
+        val candidate = packageManager.getPackageArchiveInfo(file.path, flags) ?: return false
+        val signers = installed.signatures ?: return false
+        val newSigners = candidate.signatures ?: return false
+        return candidate.packageName == packageName && candidate.versionName == version &&
+            candidate.versionCode > installed.versionCode && signers.isNotEmpty() &&
+            signers.toSet() == newSigners.toSet()
     }
 }

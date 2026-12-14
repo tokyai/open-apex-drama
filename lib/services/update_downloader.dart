@@ -53,11 +53,89 @@ class UpdateDownloader {
       return savePath;
     }
 
-    final List<String>? order =
-        urls == null ? await UpdateMirrorProbe.preferredOrder() : null;
+    final List<String>? order = urls == null
+        ? await UpdateMirrorProbe.preferredOrder()
+        : null;
     final List<String> candidates =
         urls ?? candidateUrls(assetUrl, order: order);
     return _raceDownload(candidates, savePath, onProgress, client);
+  }
+
+  /// 单一可信来源的 APK 支持续传。按摘要隔离缓存，安装前由原生再次验证。
+  static Future<File> downloadApk(
+    Uri url,
+    String digest,
+    int size, {
+    required void Function(double) onProgress,
+    Directory? directory,
+  }) async {
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(digest)) {
+      throw const FormatException('安装包摘要无效');
+    }
+    final dir = directory ?? await getTemporaryDirectory();
+    final apk = File.fromUri(dir.uri.resolve('apexduanju-update-$digest.apk'));
+    // 只清理本功能生成的旧摘要文件，保留当前版本的下载进度。
+    final oldPackage = RegExp(
+      r'^apexduanju-update-[0-9a-f]{64}\.apk(\.part)?$',
+    );
+    await for (final entry in dir.list(followLinks: false)) {
+      final name = entry.uri.pathSegments.last;
+      if (entry is File &&
+          oldPackage.hasMatch(name) &&
+          !name.contains(digest)) {
+        try {
+          await entry.delete();
+        } on FileSystemException {
+          // 系统清缓存时文件可能已被移除，不阻断新包下载。
+        }
+      }
+    }
+    final part = File('${apk.path}.part');
+    if (await apk.exists() && await apk.length() == size) return apk;
+    var offset = await part.exists() ? await part.length() : 0;
+    if (offset == size) return part.rename(apk.path);
+    if (offset > size) offset = 0;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    const timeout = Duration(seconds: 30);
+    try {
+      final request = await client.getUrl(url).timeout(timeout);
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (offset > 0) {
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
+      }
+      final response = await request.close().timeout(timeout);
+      if (response.statusCode == HttpStatus.ok) {
+        // 服务端不支持 Range 时从头写，不能拼接到旧文件。
+        offset = 0;
+      } else if (response.statusCode != HttpStatus.partialContent ||
+          response.headers.value(HttpHeaders.contentRangeHeader) !=
+              'bytes $offset-${size - 1}/$size') {
+        throw const HttpException('安装包下载响应异常');
+      }
+      if (response.contentLength >= 0 &&
+          response.contentLength != size - offset) {
+        throw const HttpException('安装包长度不匹配');
+      }
+      final output = await part.open(
+        mode: offset > 0 ? FileMode.append : FileMode.write,
+      );
+      try {
+        await for (final bytes in response.timeout(timeout)) {
+          offset += bytes.length;
+          if (offset > size) throw const HttpException('安装包超过声明大小');
+          await output.writeFrom(bytes);
+          onProgress(offset / size);
+        }
+      } finally {
+        await output.close();
+      }
+      if (offset != size) throw const HttpException('下载中断');
+      return await part.rename(apk.path);
+    } finally {
+      client.close(force: true);
+    }
   }
 
   /// 所有候选并发下载，首个完成者胜出并落为正式文件，其余流作废。
@@ -152,9 +230,7 @@ class UpdateDownloader {
             }
             received += chunk.length;
             sink.add(chunk);
-            onProgress(
-              total == null ? -1 : (received / total).clamp(0.0, 1.0),
-            );
+            onProgress(total == null ? -1 : (received / total).clamp(0.0, 1.0));
           },
           onDone: () {
             if (!done.isCompleted) {

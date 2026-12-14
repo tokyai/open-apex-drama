@@ -111,19 +111,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  /// Android 只检查远程核心；其他平台仍由原升级服务处理。
-  Future<void> _checkUpdate() async {
-    if (_checkingUpdate) {
+  /// 整包和核心可分别手动检查。
+  Future<void> _checkUpdate({bool core = false}) async {
+    if (_checkingUpdate || (!core && _currentVersion.isEmpty)) {
       return;
     }
     setState(() => _checkingUpdate = true);
-    if (coreUpdatesSupported) {
-      await checkCoreUpdate(context);
-    } else {
-      await UpdatePrompt.check(context, currentVersion: _currentVersion);
-    }
-    if (mounted) {
-      setState(() => _checkingUpdate = false);
+    try {
+      if (core) {
+        await checkCoreUpdate(context);
+      } else {
+        await UpdatePrompt.check(context, currentVersion: _currentVersion);
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
     }
   }
 
@@ -164,14 +165,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _updateTile() {
+  String get _appUpdateTitle =>
+      Platform.isAndroid || Platform.isIOS ? '检查应用更新' : '检查更新';
+
+  Widget _updateTile({bool core = false}) {
     String? version = _currentVersion.isEmpty ? null : 'v$_currentVersion';
-    if (coreUpdatesSupported) version = sourceCore.versionLabel;
+    if (core) version = sourceCore.versionLabel;
     return SettingTile(
       icon: Icons.system_update_rounded,
-      title: coreUpdatesSupported ? '检查核心更新' : '检查更新',
+      title: core ? '检查核心更新' : _appUpdateTitle,
       value: _checkingUpdate ? '检查中…' : version,
-      onTap: _checkingUpdate ? null : _checkUpdate,
+      onTap: _checkingUpdate ? null : () => _checkUpdate(core: core),
     );
   }
 
@@ -179,7 +183,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget _updateChannelTile() {
     return SettingTile(
       icon: Icons.alt_route_rounded,
-      title: '更新通道',
+      title: Platform.isAndroid ? '核心更新通道' : '更新通道',
       value: null,
       trailing: ValueListenableBuilder<UpdateChannel>(
         valueListenable: updateChannelNotifier,
@@ -577,7 +581,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             );
                           },
                         ),
-                      if (coreUpdatesSupported || UpdateService.isSupported) ...[_updateTile(), _updateChannelTile()],
+                      if (UpdateService.isSupported) _updateTile(),
+                      if (coreUpdatesSupported) _updateTile(core: true),
+                      if (!Platform.isIOS) _updateChannelTile(),
                       SettingTile(
                         icon: Icons.lock_outline_rounded,
                         title: '隐私设置',
@@ -905,7 +911,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _ => <Widget>[
         SettingsGroup(
           children: <Widget>[
-            if (coreUpdatesSupported || UpdateService.isSupported) ...[_updateTile(), _updateChannelTile()],
+            if (UpdateService.isSupported) _updateTile(),
+            if (coreUpdatesSupported) _updateTile(core: true),
+            if (!Platform.isIOS) _updateChannelTile(),
             SettingTile(
               icon: Icons.info_outline_rounded,
               title: '关于我们',
