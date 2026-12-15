@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../app_state/category_prefs.dart';
 import '../data/remote/openhongguo_service.dart';
 import '../models/catalog.dart';
 import '../models/drama.dart';
@@ -26,7 +29,7 @@ class CategoryScreen extends ConsumerStatefulWidget {
 class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   /// 筛选行收纳：默认展示第一组和已选组，包括最高热度所在的排序组。
   bool _filtersExpanded = false;
-  /// 只记录手动选择。未选时排序取最高热度，其余组取全部。
+  /// 每组单选。未选时排序取当前体裁的最高热度，其余组取全部。
   final Map<String, Set<String>> _selected = <String, Set<String>>{};
   /// 「加载更多」追加的后续页（firstPage 由 filterResultProvider 缓存）。
   List<Drama> _more = const <Drama>[];
@@ -37,6 +40,44 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   bool _loadingMore = false;
   /// 递增代数：切换筛选条件后，旧「加载更多」请求的结果一律作废。
   int _pagingGeneration = 0;
+  /// 最近一次加载成功的面板：切 scene 时新面板还在路上，先用它渲染标题，
+  /// 避免结果区标题闪回「全部」。
+  List<FilterGroupData>? _lastGroups;
+
+  /// 当前选中的体裁值：`short_play` / `comic_series` / `ai_series`，空为「全部」。
+  String _genreValue() {
+    final Set<String>? genres = _selected['genre'];
+    if (genres == null || genres.length != 1) {
+      return '';
+    }
+    return genres.first;
+  }
+
+  /// 合法的体裁值；恢复偏好与切 scene 都以此为准。
+  static const Set<String> _kGenreValues = <String>{
+    'short_play',
+    'comic_series',
+    'ai_series',
+  };
+
+  /// 体裁对应的 scene：真人剧与「全部」共用 default scene。
+  String _scene() {
+    final String genre = _genreValue();
+    if (genre == 'comic_series' || genre == 'ai_series') {
+      return genre;
+    }
+    return '';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // 恢复上次选的体裁：漫剧 / AI剧 是独立 scene，面板与筛选值都要跟着走。
+    final String genre = categoryGenreNotifier.value;
+    if (_kGenreValues.contains(genre)) {
+      _selected['genre'] = <String>{genre};
+    }
+  }
 
   /// 追加页 + 首页合并后的列表（追加页过期时只展示首页）。
   List<Drama> _mergedDramas(DramaPage? firstPage, String selectionsKey) {
@@ -164,42 +205,48 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     }
     setState(() {
       _resetPaging();
-      // 排序的第一项也是有效选项，切换时替换上一次的排序。
-      if (group.key == 'sort') {
+      final String sceneBefore = _scene();
+      // 排序组的第一项是有效选项，只有其他组才以「全部」开头。
+      final bool isAll = group.key != 'sort' && index == 0;
+      if (isAll || value.isEmpty) {
+        _selected.remove(group.key);
+      } else {
+        // 组内单选：点其他项直接替换，重复点已选项保持选中（取消走「全部」）。
         _selected[group.key] = <String>{value};
-        return;
       }
-      // 其他组第一项为「全部」。
-      if (index == 0 || value.isEmpty) {
-        _selected.remove(group.key);
-        return;
+      // scene 变了：其余组的值是旧 scene 的选项 id，继续留着只会筛出空结果。
+      if (_scene() != sceneBefore) {
+        _selected.removeWhere((String key, Set<String> _) => key != 'genre');
       }
-      final Set<String> values = _selected.putIfAbsent(
-        group.key,
-        () => <String>{},
-      );
-      if (!values.add(value)) {
-        values.remove(value);
-      }
-      if (values.isEmpty) {
-        _selected.remove(group.key);
+      // 体裁是跨会话偏好：下次打开分类页仍停在同一 scene。
+      if (group.key == 'genre') {
+        unawaited(saveCategoryGenre(_genreValue()));
       }
     });
   }
 
   /// 缓存键格式 `key=v1,v2;key2=v3`：组内 value 与组间 key 均按字典序排序，
   /// 相同选择无论点选先后都命中同一条缓存；全部不筛选时为空字符串。
-  String _selectionsKey(List<FilterGroupData> groups) {
+  ///
+  /// 即使面板加载失败也要保留已选体裁。默认排序只能取自当前体裁的面板。
+  String _selectionsKey(List<FilterGroupData>? panelGroups) {
+    final selections = <String, Set<String>>{..._selected};
+    for (final group in panelGroups ?? const <FilterGroupData>[]) {
+      if (group.key == 'sort') {
+        selections[group.key] = _valuesFor(group);
+        break;
+      }
+    }
     final List<String> pairs = <String>[];
-    for (final FilterGroupData group in groups) {
-      final List<String> values = _valuesFor(group)
+    for (final MapEntry<String, Set<String>> entry in selections.entries) {
+      final List<String> values = entry.value
           .where((String value) => value.isNotEmpty)
           .toList()
         ..sort();
       if (values.isEmpty) {
         continue;
       }
-      pairs.add('${group.key}=${values.join(',')}');
+      pairs.add('${entry.key}=${values.join(',')}');
     }
     pairs.sort();
     return pairs.join(';');
@@ -233,15 +280,20 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         (gridAreaWidth - (dramaColumns - 1) * 11) / dramaColumns;
     final double dramaExtent = dramaWidth * 4 / 3 + 62;
 
+    // 面板随体裁 scene 切换；新面板未到时沿用上一次的面板渲染标题。
     final AsyncValue<List<FilterGroupData>> panelAsync = ref.watch(
-      filterPanelProvider,
+      filterPanelProvider(_scene()),
     );
-    final List<FilterGroupData>? groups = panelAsync.value;
-    final String selectionsKey = groups == null ? '' : _selectionsKey(groups);
+    final List<FilterGroupData>? panelGroups = panelAsync.value;
+    if (panelGroups != null) {
+      _lastGroups = panelGroups;
+    }
+    final List<FilterGroupData>? groups = panelGroups ?? _lastGroups;
+    final String selectionsKey = _selectionsKey(panelGroups);
     final bool showingAll = selectionsKey.isEmpty;
 
     // 等面板确定默认排序，避免首屏先发一次无排序的重复请求。面板失败仍可浏览。
-    final bool waitingForPanel = groups == null && panelAsync.isLoading;
+    final bool waitingForPanel = panelGroups == null && panelAsync.isLoading;
     final AsyncValue<DramaPage> resultAsync = waitingForPanel
         ? const AsyncValue<DramaPage>.loading()
         : ref.watch(filterResultProvider(selectionsKey));
@@ -312,7 +364,11 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
       else if (resultAsync.hasError && dramas.isEmpty)
         SliverToBoxAdapter(
           child: _LoadError(
-            message: '筛选结果加载失败，请检查网络后重试',
+            // 按错误码取文案：网络故障才引导检查网络，内容类错误不误导用户。
+            message: switch (resultAsync.error) {
+              final ApiException error => error.userMessage,
+              _ => '筛选结果加载失败，请稍后重试',
+            },
             onRetry: () => ref.invalidate(filterResultProvider(selectionsKey)),
           ),
         )
@@ -328,6 +384,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
               onAction: () => setState(() {
                 _resetPaging();
                 _selected.clear();
+                unawaited(saveCategoryGenre(''));
               }),
             ),
           ),
@@ -471,7 +528,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     );
   }
 
-  /// 桌面端左侧固定筛选面板：所有筛选组直接平铺展开，鼠标一键勾选。
+  /// 桌面端左侧筛选面板：每组一个下拉单选，所有组一屏放下、不用滚动。
   Widget _buildDesktopSidebarPanel(
     BuildContext context,
     AsyncValue<List<FilterGroupData>> panelAsync,
@@ -485,40 +542,26 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
             if (group.options.isNotEmpty) group,
         ];
         return Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: colors.surface,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: colors.hairline, width: 0.8),
           ),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               for (int g = 0; g < rows.length; g++) ...<Widget>[
-                if (g > 0) const SizedBox(height: 14),
-                Text(
-                  rows[g].name,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: colors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 8),
+                if (g > 0) const SizedBox(height: 8),
                 Builder(
                   builder: (BuildContext context) {
                     final List<(String, String)> options = _optionsFor(rows[g]);
-                    return Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: <Widget>[
-                        for (int i = 0; i < options.length; i++)
-                          SoftChip(
-                            label: options[i].$1,
-                            selected: _isSelected(rows[g], options, i),
-                            onTap: () => _toggle(rows[g], options, i),
-                          ),
-                      ],
+                    return _FilterSelect(
+                      group: rows[g],
+                      options: options,
+                      value: _valuesFor(rows[g]).firstOrNull ?? '',
+                      onSelected: (int index) =>
+                          _toggle(rows[g], options, index),
                     );
                   },
                 ),
@@ -533,7 +576,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
       ),
       error: (Object _, StackTrace _) => _LoadError(
         message: '筛选项加载失败',
-        onRetry: () => ref.invalidate(filterPanelProvider),
+        onRetry: () => ref.invalidate(filterPanelProvider(_scene())),
       ),
     );
   }
@@ -652,7 +695,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
       loading: () => const _PanelSkeleton(),
       error: (Object error, StackTrace stackTrace) => _LoadError(
         message: '筛选面板加载失败，请检查网络后重试',
-        onRetry: () => ref.invalidate(filterPanelProvider),
+        onRetry: () => ref.invalidate(filterPanelProvider(_scene())),
       ),
     );
   }
@@ -744,6 +787,121 @@ class _SkeletonCard extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 桌面端筛选组：一行下拉单选（组名 + 当前值），点开是选项菜单。
+///
+/// 用下拉而不是横排 chips，是为了让 8 个筛选组一屏放下，不再需要滚动。
+class _FilterSelect extends StatelessWidget {
+  const _FilterSelect({
+    required this.group,
+    required this.options,
+    required this.value,
+    required this.onSelected,
+  });
+
+  final FilterGroupData group;
+
+  /// 排序组只列出有效排序，其他组首项为「全部」。
+  final List<(String, String)> options;
+
+  /// 当前选中的 value；空串即「全部」。
+  final String value;
+
+  /// 回调拿到的是 [options] 里的下标，与 `_toggle` 的参数对齐。
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppColors colors = context.colors;
+    final int selected = options.indexWhere(
+      ((String, String) option) => option.$2 == value,
+    );
+    // 排序首项可能是「最新上架」，面板没有热度时不能误标为已选。
+    final int index = selected < 0 && group.key != 'sort' ? 0 : selected;
+    return PopupMenuButton<int>(
+      key: ValueKey<String>('filter-select-${group.key}'),
+      tooltip: group.name,
+      position: PopupMenuPosition.under,
+      color: colors.surface,
+      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: colors.hairline, width: 0.8),
+      ),
+      onSelected: onSelected,
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<int>>[
+        for (int i = 0; i < options.length; i++)
+          PopupMenuItem<int>(
+            key: ValueKey<String>('filter-option-${group.key}-${options[i].$2}'),
+            value: i,
+            height: 38,
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    options[i].$1,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.2,
+                      fontWeight: i == index ? FontWeight.w700 : FontWeight.w500,
+                      color: i == index ? colors.brand : colors.textPrimary,
+                    ),
+                  ),
+                ),
+                if (i == index)
+                  Icon(Icons.check_rounded, size: 15, color: colors.brand),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: colors.surfaceMuted,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: colors.hairline, width: 0.8),
+        ),
+        child: Row(
+          children: <Widget>[
+            Text(
+              group.name,
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.2,
+                fontWeight: FontWeight.w600,
+                color: colors.textTertiary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                index < 0 ? '默认' : options[index].$1,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.2,
+                  fontWeight: FontWeight.w600,
+                  color: colors.textPrimary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: colors.textTertiary,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

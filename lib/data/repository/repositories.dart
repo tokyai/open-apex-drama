@@ -44,7 +44,11 @@ abstract class CatalogRepository {
   });
 
   /// 分类筛选面板（题材/状态/排序等维度）。
-  Future<List<FilterGroupData>> filterPanel();
+  ///
+  /// [genre] 是体裁 scene（`short_play` / `comic_series` / `ai_series`，
+  /// 空即 default scene）。不同 scene 的主题 / 设定等选项 id 完全不同，
+  /// 面板必须按 scene 单独加载，否则会把旧 scene 的 id 当作筛选值。
+  Future<List<FilterGroupData>> filterPanel({String genre = ''});
 
   /// 详情页聚合：完整剧集数据 + 多季 + 相关推荐。
   Future<SeriesDetailData> seriesDetail(String seriesId);

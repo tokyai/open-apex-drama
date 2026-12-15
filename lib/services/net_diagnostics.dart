@@ -126,3 +126,9 @@ void recordNetError({required NetOp op, required Object error}) {
 void recordFeedFallback({required NetErrorKind kind}) {
   DiagnosticLog.instance.record('feed_fallback', {'kind': kind});
 }
+
+/// 列表首屏返回 0 条：服务端只是没有命中内容，不是网络故障。
+/// 单独记一条，便于把「筛选无结果」和「筛选请求失败」分开统计。
+void recordEmptyPage(NetOp op) {
+  DiagnosticLog.instance.record('empty_page', {'op': op});
+}

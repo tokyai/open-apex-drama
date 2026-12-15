@@ -294,12 +294,25 @@ class SdkCatalogRepository implements CatalogRepository {
     String cursor = '',
   }) {
     return _guard<DramaPage>(NetOp.filter, (OpenhongguoClient client) async {
-      final ShortFilterPage page = await client.shortFilter(
-        ShortFilterQuery(
-          selections: selections,
-          cursor: cursor.isEmpty ? null : cursor,
-        ),
-      );
+      final ShortFilterPage page;
+      try {
+        page = await client.shortFilter(
+          ShortFilterQuery(
+            selections: selections,
+            cursor: cursor.isEmpty ? null : cursor,
+          ),
+        );
+      } on Object catch (error) {
+        final ApiException translated = OpenhongguoService.translate(error);
+        // SDK 把「首屏 0 条」也报成 CONTENT_UNAVAILABLE；筛选没有命中是
+        // 正常结果（拼错 scene 的旧 id 时也会走到这里），落成空页交给界面
+        // 显示空态，不能当网络故障让用户反复重试。
+        if (translated.code == 'CONTENT_UNAVAILABLE') {
+          recordEmptyPage(NetOp.filter);
+          return const DramaPage(items: <Drama>[]);
+        }
+        rethrow;
+      }
       return DramaPage(
         items: <Drama>[
           for (final SeriesSummary item in page.items) dramaFromSummary(item),
@@ -311,10 +324,12 @@ class SdkCatalogRepository implements CatalogRepository {
   }
 
   @override
-  Future<List<FilterGroupData>> filterPanel() {
+  Future<List<FilterGroupData>> filterPanel({String genre = ''}) {
     return _guard<List<FilterGroupData>>(NetOp.filterPanel,
         (OpenhongguoClient client) async {
-      final List<FilterRow> rows = await client.shortFilterPanel();
+      // 面板随 scene 不同：default / comic_series / ai_series 的主题、
+      // 设定 id 各成一套，不能共用一份面板。
+      final List<FilterRow> rows = await client.shortFilterPanel(genre);
       return <FilterGroupData>[
         for (final FilterRow row in rows)
           FilterGroupData(

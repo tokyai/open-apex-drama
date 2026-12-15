@@ -30,6 +30,7 @@ class DramaDetailDesktopBody extends StatefulWidget {
     required this.selectedSeasonIndex,
     required this.onSelectSeason,
     required this.onPlay,
+    this.isPreparingPlayback = false,
   });
 
   final Drama drama;
@@ -47,6 +48,9 @@ class DramaDetailDesktopBody extends StatefulWidget {
   final int selectedSeasonIndex;
   final ValueChanged<int> onSelectSeason;
   final VoidCallback onPlay;
+
+  /// 正在等分集加载：播放按钮禁用并改文案。
+  final bool isPreparingPlayback;
 
   @override
   State<DramaDetailDesktopBody> createState() => _DramaDetailDesktopBodyState();
@@ -97,6 +101,7 @@ class _DramaDetailDesktopBodyState extends State<DramaDetailDesktopBody> {
             isFavorite: widget.isFavorite,
             onToggleFavorite: widget.onToggleFavorite,
             onPlay: widget.onPlay,
+            isPreparingPlayback: widget.isPreparingPlayback,
             synopsisExpanded: _synopsisExpanded,
             onToggleSynopsis: () =>
                 setState(() => _synopsisExpanded = !_synopsisExpanded),
@@ -132,6 +137,7 @@ class _LeftInfoPanel extends StatelessWidget {
     required this.isFavorite,
     required this.onToggleFavorite,
     required this.onPlay,
+    required this.isPreparingPlayback,
     required this.synopsisExpanded,
     required this.onToggleSynopsis,
   });
@@ -142,6 +148,7 @@ class _LeftInfoPanel extends StatelessWidget {
   final bool isFavorite;
   final VoidCallback onToggleFavorite;
   final VoidCallback onPlay;
+  final bool isPreparingPlayback;
   final bool synopsisExpanded;
   final VoidCallback onToggleSynopsis;
 
@@ -198,9 +205,13 @@ class _LeftInfoPanel extends StatelessWidget {
           children: <Widget>[
             Expanded(
               child: AppPillButton(
-                label: '播放 · 第 $selectedEpisode 集',
-                icon: Icons.play_arrow_rounded,
-                onPressed: totalCount > 0 ? onPlay : null,
+                label: isPreparingPlayback
+                    ? '正在准备播放…'
+                    : '播放 · 第 $selectedEpisode 集',
+                icon: isPreparingPlayback ? null : Icons.play_arrow_rounded,
+                onPressed: totalCount > 0 && !isPreparingPlayback
+                    ? onPlay
+                    : null,
                 height: 44,
                 fontSize: 14.5,
                 fontWeight: FontWeight.w700,

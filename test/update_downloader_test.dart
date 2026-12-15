@@ -121,6 +121,62 @@ void main() {
     expect(tempDir.listSync(), isEmpty);
   });
 
+  group('stall 计时器', () {
+    late HttpServer trickle;
+
+    test('整体耗时超过 stall 时长但持续有数据，仍能下完', () async {
+      // 分块必须够大：HttpResponse 会把小写入攒进缓冲区，1 字节一块在
+      // 客户端会被合并成一次读取，测不出「逐块重置」。
+      const int chunks = 8;
+      const int chunkSize = 65536;
+      trickle = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => trickle.close(force: true));
+      trickle.listen((HttpRequest request) async {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentLength = chunks * chunkSize;
+        for (int i = 0; i < chunks; i++) {
+          request.response.add(List<int>.filled(chunkSize, 65 + i));
+          await request.response.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        }
+        await request.response.close();
+      });
+
+      final String? path = await UpdateDownloader.download(
+        'http://127.0.0.1:${trickle.port}/pkg',
+        directory: tempDir,
+        urls: <String>['http://127.0.0.1:${trickle.port}/pkg'],
+        stallTimeout: const Duration(milliseconds: 400),
+      );
+      expect(path, isNotNull);
+      expect(File(path!).lengthSync(), chunks * chunkSize);
+    });
+
+    test('中途长时间收不到数据会被判定卡死并清理半截文件', () async {
+      trickle = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => trickle.close(force: true));
+      trickle.listen((HttpRequest request) async {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentLength = 1024;
+        request.response.add(<int>[1, 2, 3]);
+        await request.response.flush();
+        await Future<void>.delayed(const Duration(seconds: 2));
+        await request.response.close();
+      });
+
+      final String? path = await UpdateDownloader.download(
+        'http://127.0.0.1:${trickle.port}/pkg',
+        directory: tempDir,
+        urls: <String>['http://127.0.0.1:${trickle.port}/pkg'],
+        stallTimeout: const Duration(milliseconds: 300),
+      );
+      expect(path, isNull);
+      expect(tempDir.listSync(), isEmpty);
+    });
+  });
+
   group('candidateUrls', () {
     test('GitHub 资产：gh-proxy → xget → ghfast → 官方直链', () {
       const String asset =

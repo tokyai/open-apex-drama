@@ -105,7 +105,7 @@ class MockCatalogRepository implements CatalogRepository {
   }
 
   @override
-  Future<List<FilterGroupData>> filterPanel() async {
+  Future<List<FilterGroupData>> filterPanel({String genre = ''}) async {
     return <FilterGroupData>[
       FilterGroupData(
         key: 'genre',

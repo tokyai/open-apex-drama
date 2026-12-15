@@ -28,7 +28,18 @@ OUT_DIR="$REPO_ROOT/macos/Frameworks"
 OUT_LIB="$OUT_DIR/libopenhongguo.a"
 
 # 与 pubspec.yaml 里 openhongguo 的 git 依赖 ref 保持一致。
-OHG_REF="${OHG_REF:-9572638}"
+# 默认值不再写死：从 pubspec.yaml 自动读取 openhongguo 的 ref——写死的
+# 默认值会随 pubspec 升级而漂移（v1.9.x 时代默认值落后过 6 个提交，
+# 本地与 CI 的 macOS 包都曾静默用上旧核心）。环境变量仍可覆盖（CI /
+# 检出指定 commit 时用）。
+if [ -z "${OHG_REF:-}" ]; then
+  OHG_REF="$(sed -n '/^  openhongguo:/,/^[^ ]/p' "$REPO_ROOT/pubspec.yaml" \
+    | sed -n 's/^.*ref: *"\([^"]*\)".*$/\1/p' | head -n 1)"
+fi
+if [ -z "${OHG_REF:-}" ]; then
+  echo "错误：无法从 pubspec.yaml 读取 openhongguo 的 ref，请显式传 OHG_REF=<commit>" >&2
+  exit 1
+fi
 OHG_SDK_DIR="${OHG_SDK_DIR:-}"
 
 GO="${GO:-go}"

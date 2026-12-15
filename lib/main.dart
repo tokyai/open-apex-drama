@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 import 'app.dart';
 import 'app_state/appearance.dart';
 import 'app_state/cast_prefs.dart';
+import 'app_state/category_prefs.dart';
 import 'app_state/danmaku_prefs.dart';
 import 'app_state/download_prefs.dart';
 import 'app_state/feed_prefs.dart';
@@ -84,6 +85,7 @@ Future<void> main() async {
   await loadSourceOptions();
   await loadPrivacyPrefs();
   await loadCastPrefs();
+  await loadCategoryPrefs();
   await loadDownloadPrefs();
   await loadTvPrefs();
   await loadUpdateChannel();

@@ -176,6 +176,59 @@ Dart (package:openhongguo)
 
 静态库约 18 MB，`.gitignore` 已排除 `macos/Frameworks/`，构建时现编。
 
+## macOS 本地构建（开发 / 测试包）
+
+在 Mac 上拉下任意分支后打一个可直接跑的 `.app`，完整流程：
+
+```bash
+git fetch origin && git checkout <分支>
+./tool/build_macos_sdk.sh     # 产物 macos/Frameworks/libopenhongguo.a，不入库
+flutter pub get
+flutter build macos --release
+# 产物：build/macos/Build/Products/Release/apexduanju.app
+```
+
+要出分发 zip 走 `./tool/package_macos.sh`（见上文「macOS 分发」）。
+
+### 坑点清单（按踩过的顺序）
+
+1. **静态库必须现编，且 ref 不能漂移**。`libopenhongguo.a` 不入库，
+   跳过 `build_macos_sdk.sh` 直接 `flutter build macos` 会在 Xcode 链接
+   阶段失败。SDK 的核心版本由 `pubspec.yaml` 里 openhongguo 依赖的
+   `ref` 决定，脚本默认值曾落后该 ref 6 个提交（v1.9.x 时代本地与
+   CI 的 macOS 包都静默用上旧核心）。现在脚本启动时自动从
+   `pubspec.yaml` 读取 ref，无需手动传；要检出指定 commit 时仍可
+   `OHG_REF=<commit> ./tool/build_macos_sdk.sh` 覆盖。
+
+2. **全局 git override 会让 macOS 编出空 stub 插件**。如果本机
+   `git config --global` 里配过 `url.<...>.insteadOf` 把 openhongguo
+   重定向到别处，`flutter pub get` 会按 override 拉依赖，Flutter 走
+   SPM 构建，Runner 内的 `OpenhongguoPlugin.swift` 被空 stub 顶替，
+   表现是**启动黑屏 / 播放毫无反应**（v1.9.0 线上事故的根因）。
+   构建前检查并清理：
+
+   ```bash
+   git config --global --get-regexp 'url\..*\.insteadof'
+   ```
+
+3. **`MACOSX_DEPLOYMENT_TARGET` 不要低于 13.0**：Go 1.27 的运行时
+   在 `cmd/link` 里写死了最低 13.0，调低会在链接阶段报错（见上文）。
+
+4. **构建机要有 Go 1.22+ 和 Xcode 命令行工具**（clang、lipo），缺了
+   `build_macos_sdk.sh` 第一步就会退出并提示。
+
+### 快速自检
+
+构建完先确认两件事，避免「包能开但播放没反应」的无效测试：
+
+```bash
+# 静态库真的链进去了（空 stub 时这里没有 OHG 符号）
+nm build/macos/Build/Products/Release/apexduanju.app/Contents/MacOS/apexduanju | grep OHGCall
+# 跑起来不闪退、日志无 MissingPluginException
+open build/macos/Build/Products/Release/apexduanju.app
+```
+
+
 ## SDK 说明
 
 项目通过 **git 依赖**引用水果平台短剧的非官方 SDK（Apache-2.0），指向自维护的 fork

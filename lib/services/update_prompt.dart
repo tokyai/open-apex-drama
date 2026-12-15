@@ -12,6 +12,7 @@ import '../app_state/update_channel_prefs.dart';
 import 'apk_installer.dart';
 import 'mobile_release.dart';
 import 'update_downloader.dart';
+import 'update_notes.dart';
 import 'update_service.dart';
 
 /// 检查更新并按需弹窗。设置页 / 「我的」页共用（带反馈提示），启动时
@@ -103,6 +104,9 @@ class UpdatePrompt {
     // 进程——分发场景下不划算。macOS 直接给网页下载，用户自己拖进「应用
     // 程序」。同时这也绕开了 open_filex 没有 macOS 实现的问题。
     final bool inAppDownload = !Platform.isMacOS;
+    // 正文里的下载徽章、链接与图片在弹窗里是噪音（弹窗自带下载按钮），
+    // 统一整理成纯文字；整段被摘空时用兜底文案。
+    final String notes = UpdateNotes.sanitize(update.notes);
     await showDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
@@ -115,7 +119,7 @@ class UpdatePrompt {
           constraints: const BoxConstraints(maxHeight: 320),
           child: SingleChildScrollView(
             child: SimpleMarkdown(
-              update.notes.isEmpty ? '性能优化与问题修复。' : update.notes,
+              notes.isEmpty ? '性能优化与问题修复。' : notes,
             ),
           ),
         ),

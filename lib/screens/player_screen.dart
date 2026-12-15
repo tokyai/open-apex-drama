@@ -27,6 +27,7 @@ import '../player/episode_head_cache.dart';
 import '../player/playback_health.dart';
 import '../player/playback_recovery.dart';
 import '../player/player_environment.dart';
+import '../player/screen_rotation.dart';
 import '../player/sleep_timer.dart';
 import '../player/video_output.dart';
 import '../download/download_paths.dart';
@@ -1200,6 +1201,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   @override
   void dispose() {
     _stallTimer?.cancel();
+    // 旋转态兜底复位：正常退页已在 PopScope 里还原，这里兜系统返回 /
+    // 其他 pop 路径（dispose 必然晚于页面退场）。
+    _resetScreenRotationIfAny();
     // 必须最先释放生命周期监听：后续 _player.dispose() 之后若还有
     // onHide 回调进来，_persistProgress 读到已销毁的 player 会抛。
     _lifecycle.dispose();
@@ -2348,6 +2352,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// invoke 会 MissingPluginException，入口必须先按平台收住。
   bool get _miniPlayerSupported => _isWindowsPlatform || _isMacOSPlatform;
 
+  /// 「旋转画面」放出的平台：Windows 与 macOS。同一套纯 Dart 实现理论
+  /// 上 Linux 也走得通，但全屏/窗口链路未在那边验收过，先不放出入口。
+  bool get _screenRotationSupported => _isWindowsPlatform || _isMacOSPlatform;
+
   /// 退页兜底：让原生把 macOS 标题栏图钉复位，避免退出播放页后窗口永久悬浮。
   /// dispose 里 fire-and-forget，吞异常只打日志；非 macOS 平台没有该通道实现，
   /// 调用会被 MissingPluginException 接住，直接不发。
@@ -2366,7 +2374,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final bool entering = !_miniPlayer;
     try {
       // 小窗只展示当前一路视频，预加载的下一集先释放。
-      if (entering) _disposePreload();
+      if (entering) {
+        _disposePreload();
+        // 旋转生效时先进小窗，主窗口视图会被搬走，方向先还原。
+        _resetScreenRotationIfAny();
+      }
       // macOS 从全屏进小窗：原生 enter 里先退全屏、等过渡结束再搬视图，
       // 这里先记住来源态，退小窗后补回全屏（见 [_miniWasFullscreen]）。
       if (entering && _isMacOSPlatform) {
@@ -2517,6 +2529,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           unawaited(_prefetchNext());
         }
       });
+    }
+  }
+
+  /// 桌面「旋转画面」状态机：0 → 顺时针 90° → 逆时针 90° → 还原，循环。
+  ///
+  /// 首次旋转先自动进全屏（旋转的意义就是铺满物理竖放的那块屏幕）；
+  /// 窗口全屏链路失败（如测试环境没有 window_manager 通道）只落日志，
+  /// [_toggleFullscreen] 内部会回滚 UI 态，不阻断旋转本身。还原不强制
+  /// 退全屏，全屏交给独立的开关管。
+  Future<void> _cycleScreenRotation() async {
+    if (_miniPlayer || _windowBusy) return;
+    if (screenRotationTurns.value % 4 == 0 && !_isFullscreen) {
+      await _toggleFullscreen();
+    }
+    const List<int> cycle = <int>[0, 1, 3];
+    final int current = screenRotationTurns.value % 4;
+    screenRotationTurns.value = cycle[(cycle.indexOf(current) + 1) % 3];
+  }
+
+  /// 旋转生效时进小窗前先还原方向：小窗把主窗口视图搬进独立悬浮窗，
+  /// 旋转着进去窗口形态不可预期。
+  void _resetScreenRotationIfAny() {
+    if (screenRotationTurns.value % 4 != 0) {
+      screenRotationTurns.value = 0;
     }
   }
 
@@ -3929,6 +3965,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             onPressed: _toggleMiniPlayer,
           )
         : null;
+    // 桌面「旋转画面」：状态本身在全局 notifier（旋转包在 App 根部），
+    // 这里只做入口，包 ValueListenableBuilder 让提示文案跟着状态变。
+    final Widget? rotateButton = _screenRotationSupported && !_miniPlayer
+        ? ValueListenableBuilder<int>(
+            valueListenable: screenRotationTurns,
+            builder: (BuildContext context, int turns, _) => _GlassSquareButton(
+              icon: Icons.screen_rotation_alt_rounded,
+              tooltip: screenRotationTooltip(turns),
+              onPressed: _cycleScreenRotation,
+            ),
+          )
+        : null;
     // 横屏片源 + 竖屏播放：画面下方会留出黑边，在黑边右侧放一个「全屏」
     // 快捷入口（抖音式）。只对真横屏片源生效；画面本来就竖着铺满时没有
     // 黑边可放，也就没有这个入口。黑边太浅（<40）时不放，避免压到进度条。
@@ -3962,10 +4010,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       canPop: !_backNeedsPortraitExit,
       onPopInvokedWithResult: (bool didPop, Object? result) async {
         if (didPop) {
+          // canPop = true 时 pop 先发生再回调：旋转复位必须在 pop 已
+          // 发生的分支做，让下面的页面从退场动画第一帧起就是正的。
+          _resetScreenRotationIfAny();
           return;
         }
         // 移动端全屏态：先转回竖屏再退出，详情页不再经历横屏帧。
         await _restorePortraitBeforePop();
+        // 桌面旋转态：退页前先还原方向（canPop = false 的拦截路径，
+        // 复位后手动 pop）。
+        _resetScreenRotationIfAny();
         if (context.mounted) {
           Navigator.of(context).pop();
         }
@@ -4373,6 +4427,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                               onSpeed: _showSpeedSheet,
                                               onShowQuality: _showQualitySheet,
                                               onOpenEpisodes: _showEpisodes,
+                                              rotateButton: rotateButton,
                                               miniPlayerButton: miniPlayerButton,
                                               isFullscreen:
                                                   _fullscreenIndicator,
@@ -5023,6 +5078,7 @@ class _PlaybackProgress extends StatelessWidget {
     required this.onSpeed,
     required this.onShowQuality,
     required this.onOpenEpisodes,
+    this.rotateButton,
     this.miniPlayerButton,
     required this.isFullscreen,
     required this.onToggleFullscreen,
@@ -5051,6 +5107,9 @@ class _PlaybackProgress extends StatelessWidget {
   final VoidCallback onSpeed;
   final VoidCallback onShowQuality;
   final VoidCallback onOpenEpisodes;
+
+  /// 桌面「旋转画面」入口；null 不展示（移动端 / 小窗）。
+  final Widget? rotateButton;
   final Widget? miniPlayerButton;
   final bool isFullscreen;
   final VoidCallback onToggleFullscreen;
@@ -5236,6 +5295,7 @@ class _PlaybackProgress extends StatelessWidget {
                             tooltip: '选集',
                             onPressed: onOpenEpisodes,
                           ),
+                          ?rotateButton,
                           ?miniPlayerButton,
                           _GlassSquareButton(
                             icon: isFullscreen
