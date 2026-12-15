@@ -7,6 +7,7 @@ import '../app_state/playback_prefs.dart';
 import '../data/local/watch_store.dart';
 import '../data/mock_data.dart';
 import '../data/recommend_rotation.dart';
+import '../data/remote/openhongguo_service.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../providers/download_providers.dart';
@@ -51,6 +52,10 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
 
   /// 未手动选季时跟随最近观看记录，没有记录则采用详情页默认季。
   int _seasonIndex = -1;
+
+  /// 播放前的「等分集」状态：详情页刚打开、分集还在路上时点播放，先等
+  /// 分集回来再进播放页，期间按钮禁用，避免重复请求与「未开播」误报。
+  bool _preparingPlayback = false;
 
   void _selectSeason(int index) {
     if (index == _seasonIndex) {
@@ -112,29 +117,65 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     // 点集号直接播放与「立即播放」共用同一入口；返回后清掉临时选中，
     // 让季与集回到默认展示。
     Future<void> playAt(int targetEpisode) async {
-      // 桌面选集和「立即播放」也要遵守扩展源返回的分集状态。
-      final entries = episodesAsync.value;
-      if (SourceId.isExternal(drama.id) && entries != null &&
-          (targetEpisode < 1 || targetEpisode > entries.length ||
-              !entries[targetEpisode - 1].playable)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('该集暂不可播放')),
-        );
-        return;
+      if (_preparingPlayback) {
+        return; // 等待分集的这段时间里连点只有一次生效。
       }
-      await openPlayer(
-        context,
-        dramaForSeason(
-          drama,
-          showSeasons ? seasons[seasonIndex] : null,
-        ),
-        episodeNumber: targetEpisode,
-      );
-      if (mounted) {
-        setState(() {
-          _selectedEpisode = null;
-          _seasonIndex = -1;
-        });
+      setState(() => _preparingPlayback = true);
+      try {
+        // 刚进详情就点播放时，分集可能还没回来（列表卡片上的集数也可能是
+        // 0）。直接进播放页会让它在服务端还没给分集时报「未开播」；这里先
+        // 把这一步等完，等同于播放前的懒加载。
+        final List<EpisodeInfo> ready;
+        try {
+          ready = await ref.read(episodesProvider(episodesSeriesId).future);
+        } catch (error) {
+          if (!context.mounted) return;
+          // 失败要作废缓存，否则下一次点播放立刻拿到同一个错误。
+          ref.invalidate(episodesProvider(episodesSeriesId));
+          final message = error is ApiException ? error.userMessage : '分集加载失败，请重试';
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(content: Text(message)));
+          return;
+        }
+        if (!context.mounted) return;
+        // 立即播放和桌面选集都要用刚加载的分集检查扩展源的可播状态。
+        if (SourceId.isExternal(drama.id) &&
+            (targetEpisode < 1 || targetEpisode > ready.length ||
+                !ready[targetEpisode - 1].playable)) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(const SnackBar(content: Text('该集暂不可播放')));
+          return;
+        }
+        if (ready.isEmpty) {
+          final message = showSeasons ? '该季暂未开播，敬请期待' : '该剧暂未开播，敬请期待';
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(content: Text(message)));
+          return;
+        }
+        await openPlayer(
+          context,
+          dramaForSeason(
+            drama,
+            showSeasons ? seasons[seasonIndex] : null,
+          ),
+          episodeNumber: targetEpisode,
+          // 分集列表已经拿到手，跳过按 drama.episodes 的未开播兜底，
+          // 免得卡片上的集数是 0 时被误拦。
+          assumePlayable: true,
+        );
+        if (mounted) {
+          setState(() {
+            _selectedEpisode = null;
+            _seasonIndex = -1;
+          });
+        }
+      } finally {
+        if (mounted) {
+          setState(() => _preparingPlayback = false);
+        }
       }
     }
     final double horizontal = isWide
@@ -251,6 +292,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                     : const <SeasonInfo>[],
                                 selectedSeasonIndex: seasonIndex,
                                 onSelectSeason: _selectSeason,
+                                isPreparingPlayback: _preparingPlayback,
                                 onPlay: () => playAt(episode),
                               ),
                             ] else ...<Widget>[
@@ -302,6 +344,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                   fallbackEpisodes: showSeasons
                                       ? seasons[seasonIndex].episodeCount
                                       : drama.episodes,
+                                  isPreparingPlayback: _preparingPlayback,
                                   onPlay: () => playAt(episode),
                                 )
                               else
@@ -687,6 +730,7 @@ class _EpisodeSection extends StatefulWidget {
     required this.onSelect,
     required this.onPlay,
     required this.fallbackEpisodes,
+    this.isPreparingPlayback = false,
     this.seasons = const <SeasonInfo>[],
     this.selectedSeasonIndex = 0,
     this.onSelectSeason,
@@ -704,6 +748,9 @@ class _EpisodeSection extends StatefulWidget {
 
   /// 分集列表不可用时用于占位的集数（多季剧取当前季的集数）。
   final int fallbackEpisodes;
+
+  /// 正在等分集加载：播放按钮禁用并改文案，避免连点与「未开播」误报。
+  final bool isPreparingPlayback;
 
   /// 多季剧的季列表；不足两季时为空，不显示季行。
   final List<SeasonInfo> seasons;
@@ -983,9 +1030,9 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
         ],
         const SizedBox(height: 16),
         AppPillButton(
-          label: '立即播放',
-          icon: Icons.play_arrow_rounded,
-          onPressed: widget.onPlay,
+          label: widget.isPreparingPlayback ? '正在准备播放…' : '立即播放',
+          icon: widget.isPreparingPlayback ? null : Icons.play_arrow_rounded,
+          onPressed: widget.isPreparingPlayback ? null : widget.onPlay,
           expand: true,
           height: 52,
           radius: 14,

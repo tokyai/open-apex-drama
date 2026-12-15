@@ -25,13 +25,16 @@ class UpdateDownloader {
   /// 流式下载到临时目录，成功返回文件完整路径。
   ///
   /// [onProgress] 参数 0.0~1.0（服务端未返回长度时上报 -1 表示不确定），
-  /// 取所有并发流里最快的那个。单个候选连接超时 15s、整体无进度判定
-  /// 超时 30s；全部候选失败才返回 null。
+  /// 取所有并发流里最快的那个。单个候选连接超时 15s、连续 [stallTimeout]
+  /// 收不到字节才判定卡死；全部候选失败才返回 null。
   static Future<String?> download(
     String assetUrl, {
     String? fileName,
     void Function(double progress)? onProgress,
     HttpClient? client,
+
+    /// 连续多久收不到数据判定该候选卡死；测试注入用。
+    Duration stallTimeout = const Duration(seconds: 30),
 
     /// 测试注入用；默认系统临时目录。
     Directory? directory,
@@ -58,7 +61,13 @@ class UpdateDownloader {
         : null;
     final List<String> candidates =
         urls ?? candidateUrls(assetUrl, order: order);
-    return _raceDownload(candidates, savePath, onProgress, client);
+    return _raceDownload(
+      candidates,
+      savePath,
+      onProgress,
+      client,
+      stallTimeout: stallTimeout,
+    );
   }
 
   /// 单一可信来源的 APK 支持续传。按摘要隔离缓存，安装前由原生再次验证。
@@ -143,8 +152,9 @@ class UpdateDownloader {
     List<String> urls,
     String savePath,
     void Function(double progress)? onProgress,
-    HttpClient? externalClient,
-  ) async {
+    HttpClient? externalClient, {
+    required Duration stallTimeout,
+  }) async {
     final HttpClient client = externalClient ?? HttpClient();
     client.connectionTimeout = const Duration(seconds: 15);
     try {
@@ -164,6 +174,7 @@ class UpdateDownloader {
               }
             },
             isCancelled: () => winner.isCompleted,
+            stallTimeout: stallTimeout,
           ).then((String? path) {
             if (path != null) {
               if (!winner.isCompleted) {
@@ -191,6 +202,7 @@ class UpdateDownloader {
     HttpClient client, {
     required void Function(double progress) onProgress,
     required bool Function() isCancelled,
+    required Duration stallTimeout,
   }) async {
     try {
       final HttpClientRequest request = await client.getUrl(Uri.parse(url));
@@ -211,13 +223,19 @@ class UpdateDownloader {
       Timer? stall;
       try {
         final Completer<void> done = Completer<void>();
-        stall = Timer.periodic(const Duration(seconds: 30), (Timer timer) {
-          // 30 秒收不到任何字节视为该候选失败，终止换下一个。
-          if (!done.isCompleted) {
-            timer.cancel();
-            done.completeError(const SocketException('download stalled'));
-          }
-        });
+        // 一次性计时器，每收到一块数据就重置：只有「连续 stallTimeout
+        // 收不到任何字节」才算卡死。用 Timer.periodic 会退化成「整体下载
+        // 必须在 stallTimeout 内完成」，慢速或大包一律被掐断。
+        void resetStall() {
+          stall?.cancel();
+          stall = Timer(stallTimeout, () {
+            if (!done.isCompleted) {
+              done.completeError(const SocketException('download stalled'));
+            }
+          });
+        }
+
+        resetStall();
         late StreamSubscription<List<int>> sub;
         sub = response.listen(
           (List<int> chunk) {
@@ -230,7 +248,10 @@ class UpdateDownloader {
             }
             received += chunk.length;
             sink.add(chunk);
-            onProgress(total == null ? -1 : (received / total).clamp(0.0, 1.0));
+            resetStall();
+            onProgress(
+              total == null ? -1 : (received / total).clamp(0.0, 1.0),
+            );
           },
           onDone: () {
             if (!done.isCompleted) {

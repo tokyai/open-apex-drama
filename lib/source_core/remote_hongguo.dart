@@ -289,11 +289,18 @@ class RemoteCatalog implements CatalogRepository, RankRepository {
   );
 
   @override
-  Future<List<FilterGroupData>> filterPanel() =>
-      withLocalFallback(_source, _filters, local.filterPanel);
+  Future<List<FilterGroupData>> filterPanel({String genre = ''}) =>
+      withLocalFallback(
+        _source,
+        () => _filters(genre),
+        () => local.filterPanel(genre: genre),
+      );
 
-  Future<List<FilterGroupData>> _filters() async {
-    final data = await core._call('filterPanel');
+  Future<List<FilterGroupData>> _filters(String genre) async {
+    // 默认面板沿用原请求，独立体裁不能混用默认面板的选项 ID。
+    final data = await core._call('filterPanel', {
+      if (genre.isNotEmpty) 'genre': genre,
+    });
     final filters = <FilterGroupData>[];
     for (final row in rows(data['rows'])) {
       filters.add(

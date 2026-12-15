@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'app_state/appearance.dart';
 import 'app_state/project_info.dart';
 import 'app_state/route_observer.dart';
+import 'player/screen_rotation.dart';
 import 'screens/app_shell.dart';
 import 'theme/app_theme.dart';
 import 'widgets/focus_ring_overlay.dart';
@@ -34,8 +35,10 @@ class ApexApp extends StatelessWidget {
         navigatorObservers: <NavigatorObserver>[routeObserver],
         // 统一绘制焦点评标：这套界面按触屏设计，InkWell 的焦点高亮会被
         // 不透明封面图盖住，远程操作时完全看不出当前在哪。
-        builder: (BuildContext context, Widget? child) =>
-            FocusRingOverlay(child: child ?? const SizedBox.shrink()),
+        // 旋转画面包在最外层（含 Navigator）：根导航器的弹层要一起转。
+        builder: (BuildContext context, Widget? child) => ScreenRotationScope(
+          child: FocusRingOverlay(child: child ?? const SizedBox.shrink()),
+        ),
         home: const AppShell(),
       ),
     );

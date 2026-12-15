@@ -706,7 +706,7 @@ void main() {
     });
   }
 
-  testWidgets('红果首屏和翻页使用最高热度，切换排序时保留题材多选', (WidgetTester tester) async {
+  testWidgets('红果首屏和翻页使用最高热度，切换排序时保留最后选中的题材', (WidgetTester tester) async {
     final _HotCatalog catalog = _HotCatalog();
     await pumpScreen(
       tester,
@@ -725,13 +725,37 @@ void main() {
 
     await tester.tap(find.text('都市'));
     await tester.pumpAndSettle();
+    expect(catalog.genres, <String>['都市']);
     await tester.tap(find.text('古装'));
     await tester.pumpAndSettle();
+    expect(catalog.genres, <String>['古装']);
     await tester.tap(find.text('最新上架'));
     await tester.pumpAndSettle();
     expect(tester.widget<SoftChip>(hot).selected, isFalse);
     expect(catalog.calls.last, 'online_time/');
-    expect(catalog.genres, unorderedEquals(<String>['都市', '古装']));
+    expect(catalog.genres, <String>['古装']);
+  });
+
+  testWidgets('桌面排序下拉显示实际请求的最高热度，首项可切换为最新上架', (
+    WidgetTester tester,
+  ) async {
+    final catalog = _HotCatalog();
+    await pumpScreen(
+      tester,
+      const Scaffold(body: CategoryScreen()),
+      size: const Size(1064, 681),
+      catalogRepository: catalog,
+    );
+    final sort = find.byKey(const ValueKey<String>('filter-select-sort'));
+    expect(find.descendant(of: sort, matching: find.text('最高热度')), findsOneWidget);
+    expect(catalog.calls, ['hot_score/']);
+
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('filter-option-sort-online_time')));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: sort, matching: find.text('最新上架')), findsOneWidget);
+    expect(catalog.calls.last, 'online_time/');
   });
 
   testWidgets('category screen appends the next filter page', (
@@ -1212,7 +1236,7 @@ void main() {
     expect(find.byType(DramaCard), findsWidgets);
   });
 
-  testWidgets('category multi-select joins values into one selections key', (
+  testWidgets('category filter keeps one selection per group', (
     WidgetTester tester,
   ) async {
     await pumpScreen(
@@ -1243,9 +1267,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
 
-    // 标题按选项顺序拼接；多选 key 为 genre=年代,古装（mock 命中 3+1 部）。
-    expect(find.text('古装/年代 · 精选短剧'), findsOneWidget);
-    expect(find.text('共 4 部'), findsOneWidget);
+    // 组内单选：后选的「年代」替换「古装」，不做并集（mock 里年代仅 1 部）。
+    expect(find.text('年代 · 精选短剧'), findsOneWidget);
+    expect(find.text('共 1 部'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1713,7 +1737,7 @@ class _HotCatalog extends MockCatalogRepository {
   List<String>? genres;
 
   @override
-  Future<List<FilterGroupData>> filterPanel() async {
+  Future<List<FilterGroupData>> filterPanel({String genre = ''}) async {
     return const <FilterGroupData>[
       FilterGroupData(
         key: 'genre',

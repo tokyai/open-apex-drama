@@ -21,6 +21,20 @@ import 'package:apexduanju/services/watch_sync_service.dart';
 /// 只实现仓库会调到的方法，其余经 noSuchMethod 兜底。
 class _FakeClient implements OpenhongguoClient {
   bool episodesFail = false;
+  bool filterEmpty = false;
+
+  @override
+  Future<ShortFilterPage> shortFilter([
+    ShortFilterQuery query = const ShortFilterQuery(),
+  ]) async {
+    if (filterEmpty) {
+      throw OpenhongguoException(
+        ErrorCode.contentUnavailable,
+        'content unavailable',
+      );
+    }
+    return const ShortFilterPage();
+  }
 
   @override
   Future<PagedResult<Episode>> listEpisodes(
@@ -173,6 +187,18 @@ void main() {
       report,
       contains('net_error op=episodes kind=transport retryable=true'),
     );
+  });
+
+  test('筛选首屏为空落成空页并记 empty_page', () async {
+    final _FakeClient client = _FakeClient()..filterEmpty = true;
+    final SdkCatalogRepository repo = SdkCatalogRepository(
+      service: _FakeService(client),
+    );
+    final DramaPage page = await repo.filter();
+    expect(page.items, isEmpty);
+    expect(page.hasMore, isFalse);
+    final String report = await _report();
+    expect(report, contains('empty_page op=filter'));
   });
 
   test('首页 feed 失败降级时记录 feed_fallback', () async {
