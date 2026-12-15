@@ -11,6 +11,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import activate_mobile
 import ios_ota
@@ -106,6 +107,25 @@ class MobilePublishTest(unittest.TestCase):
         page = (self.root / 'index.html').read_text(encoding='utf-8')
         self.assertNotIn('<script>', page)
         self.assertIn('itms-services://?action=download-manifest&amp;url=', page)
+
+    def test_ios_and_ota_use_android_display_name(self) -> None:
+        """桌面、系统安装提示和首次安装页应显示同一个应用名。"""
+        # 以 Android 桌面名称为准，避免改名时遗漏 iOS 原生资源。
+        android = ElementTree.parse(publish_mobile.ROOT / 'android/app/src/main/AndroidManifest.xml')
+        application = android.find('application')
+        self.assertIsNotNone(application)
+        name = application.attrib['{http://schemas.android.com/apk/res/android}label']
+        info = plistlib.loads((publish_mobile.ROOT / 'ios/Runner/Info.plist').read_bytes())
+        self.assertEqual(info['CFBundleDisplayName'], name)
+        self.assertEqual(info['CFBundleName'], name)
+
+        # 核对实际生成的清单与网页，避免只改了一处展示文案。
+        ios_ota.write_ota(self.root, 'https://example.invalid/ios/releases/1.9.1/', self.release)
+        manifest = plistlib.loads((self.root / 'manifest.plist').read_bytes())
+        page = (self.root / 'index.html').read_text(encoding='utf-8')
+        self.assertEqual(manifest['items'][0]['metadata']['title'], name)
+        self.assertIn(f'<title>{name} 安装</title>', page)
+        self.assertIn(f'<h1>{name} v1.9.1</h1>', page)
 
     def test_ssh_and_scp_use_same_pinned_configuration(self) -> None:
         """非默认端口也要使用同一份主机校验配置。"""

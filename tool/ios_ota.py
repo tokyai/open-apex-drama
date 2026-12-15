@@ -14,6 +14,8 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 BUNDLE = 'com.apex.apexduanju'
+# 展示名与手机桌面一致，下载地址仍使用固定文件名 ApexDrama.ipa。
+DISPLAY_NAME = '酷甜短剧'
 
 
 def openssl(*args: str, data: bytes = b'') -> bytes:
@@ -160,7 +162,7 @@ def write_ota(folder: Path, url: str, release: dict) -> None:
     # 安装地址固定为同版本目录，避免发布新版本时替换正在下载的内容。
     asset = {'kind': 'software-package', 'url': url + 'ApexDrama.ipa'}
     metadata = {'bundle-identifier': BUNDLE, 'bundle-version': str(release['build']),
-                'kind': 'software', 'title': 'ApexDrama'}
+                'kind': 'software', 'title': DISPLAY_NAME}
     manifest = {'items': [{'assets': [asset], 'metadata': metadata}]}
     (folder / 'manifest.plist').write_bytes(plistlib.dumps(manifest))
     query = urlencode({'action': 'download-manifest', 'url': url + 'manifest.plist'})
@@ -168,10 +170,10 @@ def write_ota(folder: Path, url: str, release: dict) -> None:
     notes = html.escape(release['notes'])
     page = f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<meta name="robots" content="noindex,nofollow"><title>ApexDrama 安装</title>
+<meta name="robots" content="noindex,nofollow"><title>{DISPLAY_NAME} 安装</title>
 <style>body{{font:17px/1.6 system-ui;max-width:32rem;margin:10vh auto;padding:24px;color:#172435}}
 a{{display:block;background:#17634b;color:white;padding:12px;text-align:center;border-radius:12px;text-decoration:none}}
 article{{white-space:pre-wrap;overflow-wrap:anywhere}}</style>
-<h1>ApexDrama v{release['version']}</h1><p>请在已授权的 iPhone 上使用 Safari 打开，保留原应用。</p>
+<h1>{DISPLAY_NAME} v{release['version']}</h1><p>请在已授权的 iPhone 上使用 Safari 打开，保留原应用。</p>
 <a href="{link}">立即安装</a><article>{notes}</article></html>'''
     (folder / 'index.html').write_text(page, encoding='utf-8')
