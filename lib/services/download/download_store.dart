@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'download_ids.dart';
+
 /// 下载本地索引：扫描各已知根目录，读 `meta.json` + 枚举成品文件。
 ///
 /// 目录约定见 `download/download_paths.dart`。`.part` 半成品不进索引；
@@ -123,10 +125,14 @@ class DownloadStore {
     });
   }
 
-  /// 成品文件路径（固定 .mp4 扩展名）。
-  static String episodePath(String root, String dramaId, String episodeId) =>
-      '$root${Platform.pathSeparator}$dramaId'
-      '${Platform.pathSeparator}$episodeId.mp4';
+  /// 成品文件路径（固定 .mp4 扩展名）。路径段先过 [DownloadIds]，拼不出
+  /// 越界路径。
+  static String episodePath(String root, String dramaId, String episodeId) {
+    DownloadIds.requireNoTraversal(dramaId);
+    DownloadIds.requireNoTraversal(episodeId);
+    return '$root${Platform.pathSeparator}$dramaId'
+        '${Platform.pathSeparator}$episodeId.mp4';
+  }
 
   /// 写 `meta.json`（剧名 + 封面色 seed + 分集号），下载新集时累积分集记录。
   /// 同剧并发下载时经 [_metaLocks] 串行化读改写。
@@ -137,7 +143,10 @@ class DownloadStore {
     required List<int> coverSeed,
     required String episodeId,
     required int episodeNumber,
-  }) {
+  }) async {
+    // 这里的 ID 来自远端接口，要求最严；不合规直接失败，不建任何目录。
+    DownloadIds.requireSafeId(dramaId);
+    DownloadIds.requireSafeId(episodeId);
     final File meta = File(
       '$root${Platform.pathSeparator}$dramaId'
       '${Platform.pathSeparator}meta.json',
@@ -198,6 +207,7 @@ class DownloadStore {
     String dramaId,
     String episodeId,
   ) async {
+    DownloadIds.requireNoTraversal(dramaId);
     final Directory dramaDir =
         Directory('$root${Platform.pathSeparator}$dramaId');
     final File file = File(episodePath(root, dramaId, episodeId));

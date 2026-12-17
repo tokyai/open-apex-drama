@@ -1,3 +1,4 @@
+import 'package:apexduanju/app_state/playback_prefs.dart';
 import 'package:apexduanju/data/mock_data.dart';
 import 'package:apexduanju/data/repository/mock_repositories.dart';
 import 'package:apexduanju/models/drama.dart';
@@ -121,6 +122,56 @@ void main() {
       expect(find.text('2x 播放中'), findsNothing);
       // 长按不产生快进。
       expect(player.calls.where((String c) => c.startsWith('seek:')), isEmpty);
+    });
+  });
+
+  testWidgets('当前 3x 时长按升到下一档 4x，松手恢复 3x',
+      (WidgetTester tester) async {
+    playbackRateNotifier.value = 3.0;
+    addTearDown(() => playbackRateNotifier.value = kDefaultPlaybackRate);
+    await runDesktop(tester, () async {
+      await pumpDesktopPlayer(tester);
+      final FakePlatformPlayer player = currentPlayer()!;
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(player.calls, contains('rate:4.0'));
+      expect(find.text('4x 播放中'), findsOneWidget);
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 100));
+      final List<String> rates =
+          player.calls.where((String c) => c.startsWith('rate:')).toList();
+      expect(rates.last, 'rate:3.0');
+      expect(player.calls.where((String c) => c.startsWith('seek:')), isEmpty);
+      // 放完预取下一集的延时定时器，避免「Timer still pending」。
+      await tester.pump(const Duration(seconds: 3));
+    });
+  });
+
+  testWidgets('当前已是顶档 6x 时长按保持原速，松手不补点按快进',
+      (WidgetTester tester) async {
+    playbackRateNotifier.value = 6.0;
+    addTearDown(() => playbackRateNotifier.value = kDefaultPlaybackRate);
+    await runDesktop(tester, () async {
+      await pumpDesktopPlayer(tester);
+      final FakePlatformPlayer player = currentPlayer()!;
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 500));
+      // 到顶后没有更高档位：全程保持 6x，绝不降回旧的 3x。
+      expect(player.calls, contains('rate:6.0'));
+      expect(player.calls, isNot(contains('rate:3.0')));
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 100));
+      final List<String> rates =
+          player.calls.where((String c) => c.startsWith('rate:')).toList();
+      expect(rates.last, 'rate:6.0');
+      // 长按松手不能被结算成点按快进。
+      expect(player.calls.where((String c) => c.startsWith('seek:')), isEmpty);
+      // 放完预取下一集的延时定时器，避免「Timer still pending」。
+      await tester.pump(const Duration(seconds: 3));
     });
   });
 

@@ -333,6 +333,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Offset? _pointerStart;
   String? _error;
 
+  /// 已成功 open 的剧集（seriesId / 集号），用于区分「当前集自行恢复播放」
+  /// 与「切集失败后旧集仍在后台播放」。
+  String? _openedSeriesId;
+  int? _openedEpisode;
+
+  /// 进入错误态时的播放位置；仅当前集继续播放且进度推进时自动清除 [_error]。
+  Duration? _errorPosition;
+
   /// 当前集的弹幕与开关。弹幕是锦上添花：拉取失败就当没有，不影响播放。
   List<DanmakuCue> _danmakuCues = const <DanmakuCue>[];
   String _danmakuEpisodeId = '';
@@ -363,8 +371,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const double _holdRateHigh = 3.0;
 
   /// 长按倍速必须比用户当前倍速快，否则用户在 2.5x/3x 下长按反而会变慢。
-  double get _activeHoldRate =>
-      _rate >= _holdRate ? _holdRateHigh : _holdRate;
+  /// 3x 以上在共用档位表里取下一档；到顶档（6x）保持原速——但仍占用
+  /// 「长按」语义，桌面松手不能补一次点按快进。
+  double get _activeHoldRate {
+    if (_rate < _holdRate) {
+      return _holdRate;
+    }
+    if (_rate < _holdRateHigh) {
+      return _holdRateHigh;
+    }
+    for (final double rate in kPlaybackRateOptions) {
+      if (rate > _rate) {
+        return rate;
+      }
+    }
+    return _rate;
+  }
 
   /// 桌面 ←/→ 单次快进/快退的步长。
   static const Duration _keyboardSeekStep = Duration(seconds: 5);
@@ -1035,6 +1057,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } catch (error) {
       _loading = false;
       _error = '播放器初始化失败';
+      _errorPosition = _player?.state.position;
     }
   }
 
@@ -1058,6 +1081,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _player = player;
     _controller = bundle.controller;
     _probe = bundle.probe;
+    _openedSeriesId = null;
+    _openedEpisode = null;
     _listenCompleted(player);
     _observeProgress(player);
     _listenPlayerLog(player);
@@ -1186,6 +1211,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         setState(() {
           _loading = false;
           _error = '播放器初始化失败';
+          _errorPosition = _player?.state.position;
         });
       }
     }
@@ -1303,6 +1329,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _danmakuClock.value = player.state.position;
     _positionSub = player.stream.position.listen((Duration position) {
       _danmakuClock.value = position;
+      _maybeClearRecoveredError(player, position);
       _persistProgress();
       _maybeCaptureLastFrame(position);
       _maybePreloadNext(position);
@@ -1322,6 +1349,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _videoParamsSub?.cancel();
     _videoSizeFromParams(player.state.videoParams, notify: false);
     _videoParamsSub = player.stream.videoParams.listen(_videoSizeFromParams);
+  }
+
+  /// 当前集已在播放且进度向前推进时，说明底层流已从网络抖动中自行恢复，
+  /// 清除残留的错误遮罩，并复位停滞检测与恢复配额。
+  void _maybeClearRecoveredError(Player player, Duration position) {
+    if (_error == null || _loading || !mounted) {
+      return;
+    }
+    if (_openedSeriesId != _seriesId || _openedEpisode != _episode) {
+      return;
+    }
+    if (!player.state.playing || player.state.completed) {
+      return;
+    }
+    if (position <= Duration.zero || position == _errorPosition) {
+      return;
+    }
+    _errorPosition = null;
+    _health.reset();
+    _recovery.reset();
+    setState(() {
+      _error = null;
+    });
   }
 
   /// 优先取 display 宽高，再按旋转角度换算为画面实际显示的方向。
@@ -1478,6 +1528,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     setState(() {
       _loading = true;
       _error = null;
+      _errorPosition = null;
       _miniSeekPreview = null;
     });
     try {
@@ -1581,6 +1632,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           setState(() {
             _loading = false;
             _error = '该集视频编码（bytevc2）暂不支持播放，请稍后重试';
+            _errorPosition = player.state.position;
             _endAutoAdvanceTransition(revealControls: true);
           });
         }
@@ -1615,6 +1667,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           chosen.httpHeaders?['User-Agent'] ?? kCdnUserAgent,
         );
       }
+      if (superseded()) return;
+      await _configureWindowsAudio(player);
       if (superseded()) return;
       if (!isLocalFile) {
         _listenForStreamError(
@@ -1653,6 +1707,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return;
       }
       if (superseded()) return;
+      _openedSeriesId = _seriesId;
+      _openedEpisode = episode.number;
       if (!isLocalFile) {
         _activeHead = cachedUri == null ? null : warmedHead;
         _probe?.note('player_open_path', <String, Object>{
@@ -1736,6 +1792,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         setState(() {
           _loading = false;
           _error = error.userMessage;
+          _errorPosition = player.state.position;
           _endAutoAdvanceTransition(revealControls: true);
         });
       }
@@ -1762,6 +1819,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         setState(() {
           _loading = false;
           _error = error is SourceFailure ? error.message : '播放失败，请重试';
+          _errorPosition = player.state.position;
           _endAutoAdvanceTransition(revealControls: true);
         });
       }
@@ -1883,6 +1941,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           setState(() {
             _loading = false;
             _error = '播放器初始化失败';
+            _errorPosition = _player?.state.position;
           });
         }
         return;
@@ -1976,6 +2035,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           setState(() {
             _loading = false;
             _error = '播放失败，请重试';
+            _errorPosition = _player?.state.position;
             _endAutoAdvanceTransition(revealControls: true);
           });
         }
@@ -2026,6 +2086,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         setState(() {
           _loading = false;
           _error = '播放器初始化失败';
+          _errorPosition = _player?.state.position;
         });
       }
       return;
@@ -2331,6 +2392,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// Platform.isWindows，widget 测试才能以 debugDefaultTargetPlatformOverride
   /// 模拟 Windows；真实 Windows 桌面上二者一致。
   bool get _isWindowsPlatform => defaultTargetPlatform == TargetPlatform.windows;
+
+  Future<void> _configureWindowsAudio(Player player) async {
+    final PlatformPlayer? platform = player.platform;
+    if (_isWindowsPlatform && platform is NativePlayer) {
+      // Windows 的 libmpv 默认在高倍速下静音，放宽变速滤镜的上限。
+      await platform.setProperty('af', 'scaletempo2:max-speed=8');
+    }
+  }
 
   /// 是否走窗口全屏（无标题栏）而不是「强制横屏 + 沉浸式系统栏」。
   ///
@@ -3456,7 +3525,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         chosen.httpHeaders?['User-Agent'] ?? kCdnUserAgent,
       );
       if (_isWindowsPlatform) {
-        await player.open(Media(chosen.url, httpHeaders: chosen.httpHeaders), play: false);
+        await _configureWindowsAudio(player);
+        if (superseded()) return;
+        await player.open(
+          Media(chosen.url, httpHeaders: chosen.httpHeaders),
+          play: false,
+        );
         // Windows 初始化时也会分配 1×1 纹理。等真实尺寸和片头数据，
         // 避免把尚在等 CDN 的播放器当成缓存命中。
         final deadline = Stopwatch()..start();
@@ -3594,6 +3668,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _preferredDefinition = stream?.definition ?? _preferredDefinition;
       _loading = false;
       _error = null;
+      _errorPosition = null;
+      _openedSeriesId = _seriesId;
+      _openedEpisode = nextEpisode;
       _autoAdvanceTransition = false;
       _controlsVisible = false;
     });
@@ -6364,11 +6441,10 @@ class _SpeedSheet extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             const PlayerSheetHeader(title: '倍速播放', subtitle: '立即生效'),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+            Flexible(
               child: GridView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
                 shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 3,
                   mainAxisSpacing: 10,

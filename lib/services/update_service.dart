@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'mobile_release.dart';
+import 'update_integrity.dart';
 import 'update_manifest.dart';
 
 /// 移动端读取独立发布清单，桌面端保留 GitHub Release 检查。
@@ -48,6 +49,7 @@ class UpdateService {
   static const String _cUrl = 'update.downloadUrl';
   static const String _cPublishedAt = 'update.publishedAt';
   static const String _cIsPrerelease = 'update.isPrerelease';
+  static const String _cSha256 = 'update.sha256';
 
   /// 缓存键按通道隔离：稳定通道保持原键名（兼容旧数据），预发布通道
   /// 统一加 `.prerelease` 后缀，两通道互不串味。
@@ -62,6 +64,7 @@ class UpdateService {
     _cUrl,
     _cPublishedAt,
     _cIsPrerelease,
+    _cSha256,
   ];
 
   /// 清除两个通道的更新检查缓存（不含通道偏好本身与镜像测速缓存）。
@@ -252,10 +255,17 @@ class UpdateService {
       final bool newer =
           latest.isNotEmpty &&
           UpdateManifest.isNewerVersion(latest, currentVersion);
+      final List<dynamic>? assets = json['assets'] as List<dynamic>?;
+      final String url = _trustedUrl(
+        _pickApkUrl(assets, target),
+        version: latest,
+        fallback: _releasePageUrl(),
+      );
       final UpdateInfo info = UpdateInfo(
         version: latest,
         notes: (json['body'] as String?)?.trim() ?? '',
-        downloadUrl: _pickApkUrl(json['assets'] as List<dynamic>?, target),
+        downloadUrl: url,
+        sha256: _digestOf(assets, url),
         publishedAt: DateTime.tryParse(json['published_at'] as String? ?? ''),
       );
       await _writeCache(info, newer: newer, channel: channel);
@@ -335,22 +345,24 @@ class UpdateService {
         bestVersion,
         currentVersion,
       );
-      String downloadUrl = _pickApkUrl(
-        best['assets'] as List<dynamic>?,
-        target,
-      );
+      final List<dynamic>? assets = best['assets'] as List<dynamic>?;
+      final String picked = _pickApkUrl(assets, target);
+      final String tagPage =
+          'https://github.com/$_owner/$_repo/releases/tag/v$bestVersion';
       // 资产没匹配上时 _pickApkUrl 回退 /releases/latest——latest 页
       // 永远不含预发布包，用户会「点进去下载不到」。预发布场景改回
       // 该版本自己的 Release 页。
-      if (downloadUrl == _releasePageUrl()) {
-        downloadUrl =
-            'https://github.com/$_owner/$_repo/releases/tag/v$bestVersion';
-      }
+      final String url = picked == _releasePageUrl()
+          ? tagPage
+          : _trustedUrl(picked, version: bestVersion, fallback: tagPage);
       final UpdateInfo info = UpdateInfo(
         version: bestVersion,
         notes: (best['body'] as String?)?.trim() ?? '',
-        downloadUrl: downloadUrl,
-        publishedAt: DateTime.tryParse(best['published_at'] as String? ?? ''),
+        downloadUrl: url,
+        sha256: _digestOf(assets, url),
+        publishedAt: DateTime.tryParse(
+          best['published_at'] as String? ?? '',
+        ),
         isPrerelease: best['prerelease'] == true,
       );
       await _writeCache(info, newer: newer, channel: channel);
@@ -382,21 +394,52 @@ class UpdateService {
       entry.version,
       currentVersion,
     );
+    // 清单来自镜像，里面的 `downloads` 覆盖值不可信：只认本仓库该版本
+    // 的 Release 资产，否则一律按命名规则拼装。
+    final String built = UpdateManifest.assetUrl(
+      owner: _owner,
+      repo: _repo,
+      version: entry.version,
+      target: target,
+    );
     final UpdateInfo info = UpdateInfo(
       version: entry.version,
       notes: entry.notes,
       downloadUrl:
-          entry.downloadFor(target: target) ??
-          UpdateManifest.assetUrl(
-            owner: _owner,
-            repo: _repo,
-            version: entry.version,
-            target: target,
-          ),
+          _trustedUrl(entry.downloadFor(target: target) ?? built, version: entry.version, fallback: built),
       publishedAt: entry.publishedAt,
     );
     await _writeCache(info, newer: newer, channel: channel);
     return (true, newer ? info : null);
+  }
+
+  /// 下载地址过白名单（见 [UpdateIntegrity.allowedDownloadUrl]）；不合规
+  /// 回退到 [fallback]（发布页或按命名规则拼装的固定地址）。
+  static String _trustedUrl(
+    String url, {
+    required String version,
+    required String fallback,
+  }) {
+    return UpdateIntegrity.allowedDownloadUrl(
+          url,
+          owner: _owner,
+          repo: _repo,
+          version: version,
+        )
+        ?? fallback;
+  }
+
+  /// 被选中资产的 GitHub 摘要；回退到发布页或资产没带 digest 时为 null。
+  static String? _digestOf(List<dynamic>? assets, String url) {
+    if (assets == null) {
+      return null;
+    }
+    for (final dynamic asset in assets) {
+      if (asset is Map && asset['browser_download_url'] == url) {
+        return UpdateIntegrity.parseDigest(asset['digest']);
+      }
+    }
+    return null;
   }
 
   /// 按顺序尝试清单镜像：xget 最新鲜且国内通常最快，失败再退到
@@ -505,10 +548,25 @@ class UpdateService {
         !UpdateManifest.isNewerVersion(version, currentVersion)) {
       return null;
     }
+    // 缓存里的地址同样要过白名单：旧版本写入的缓存或脏数据不能绕过
+    // 下载地址准入。
+    final String? trustedUrl = UpdateIntegrity.allowedDownloadUrl(
+      url,
+      owner: _owner,
+      repo: _repo,
+      version: version,
+    );
+    if (trustedUrl == null) {
+      return null;
+    }
     return UpdateInfo(
       version: version,
       notes: prefs.getString(_cacheKey(_cNotes, channel)) ?? '',
-      downloadUrl: url,
+      downloadUrl: trustedUrl,
+      // 缓存是自己写的；仍按摘要格式解析一遍，脏值不当校验依据。
+      sha256: UpdateIntegrity.parseDigest(
+        'sha256:${prefs.getString(_cacheKey(_cSha256, channel)) ?? ''}',
+      ),
       publishedAt: DateTime.tryParse(
         prefs.getString(_cacheKey(_cPublishedAt, channel)) ?? '',
       ),
@@ -572,6 +630,13 @@ class UpdateService {
     await prefs.setString(kVersion, info.version);
     await prefs.setString(kNotes, info.notes);
     await prefs.setString(kUrl, info.downloadUrl);
+    final String kSha256 = _cacheKey(_cSha256, channel);
+    final String? digest = info.sha256;
+    if (digest == null) {
+      await prefs.remove(kSha256);
+    } else {
+      await prefs.setString(kSha256, digest);
+    }
     await prefs.setString(
       kPublishedAt,
       info.publishedAt?.toIso8601String() ?? '',
@@ -708,6 +773,7 @@ class UpdateInfo {
     required this.version,
     required this.notes,
     required this.downloadUrl,
+    this.sha256,
     this.publishedAt,
     this.isPrerelease = false,
     this.mobile,
@@ -722,6 +788,11 @@ class UpdateInfo {
   /// 下载地址（浏览器打开）：Android 为 APK，Windows 为 zip/msix/exe
   /// 安装包；没有匹配资产时回退 release 页面。
   final String downloadUrl;
+
+  /// GitHub API 给出的该资产 SHA-256（小写十六进制），是下载校验的可信
+  /// 依据；来自镜像清单、或回退到发布页时为 null。
+  final String? sha256;
+
   final DateTime? publishedAt;
 
   /// 是否为 GitHub prerelease Release（预发布通道才会为 true）。

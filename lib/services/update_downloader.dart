@@ -1,36 +1,72 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'update_download_race.dart';
+import 'update_integrity.dart';
+import 'update_manifest.dart' show UpdateTarget;
 import 'update_mirror_probe.dart';
 import 'update_mirrors.dart';
+
+export 'update_download_race.dart' show UpdatePhase;
 
 /// 应用内下载更新包。
 ///
 /// 启动后 [UpdateMirrorProbe] 会在后台测速三个镜像；下载时所有候选地址
-/// （镜像 + 官方直链）同时发起，谁先下完用谁，其余立即取消。安装包只有
-/// 二十兆左右，瓶颈在中转站带宽而非用户带宽，并发比逐个重试快得多。
-/// 全部失败返回 null，由调用方降级为打开网页下载。
+/// （镜像 + 官方直链）同时发起。安装包近 30～45 MB，瓶颈在中转站带宽而非
+/// 用户带宽，并发比逐个重试快得多。
+///
+/// 镜像只负责传字节，不被信任：候选下完先算 SHA-256，过了 [IntegrityGate]
+/// 才改名为正式文件——有 GitHub 给出的摘要就按它验，没有就要求两家独立
+/// 运营的来源字节一致。没有候选通过校验则返回 null，由调用方降级为打开
+/// 网页下载。
 ///
 /// 镜像格式见 [UpdateMirrors]。
 class UpdateDownloader {
   const UpdateDownloader._();
+
+  /// 落盘文件名的前缀：`<临时目录>/apexduanju-update-<资产名>`。
+  static const String filePrefix = 'apexduanju-update-';
 
   /// 下载候选 URL：按 [order]（测速顺序）排列，官方直链始终最后。
   static List<String> candidateUrls(String assetUrl, {List<String>? order}) {
     return UpdateMirrors.candidates(assetUrl, order: order);
   }
 
+  /// 下载落盘的文件能否交给系统安装：文件名必须是本平台、该版本的约定
+  /// 资产命名（去掉前缀后交给 [UpdateIntegrity.isExpectedAssetName]）。
+  /// 打开前再验一次，发布页存成的文件、换皮脚本都过不了。
+  static bool isOpenablePackage(
+    String path, {
+    required String version,
+    required UpdateTarget target,
+  }) {
+    final String name = path.split(RegExp(r'[\\/]')).last;
+    if (!name.startsWith(filePrefix)) {
+      return false;
+    }
+    return UpdateIntegrity.isExpectedAssetName(
+      name.substring(filePrefix.length),
+      version: version,
+      target: target,
+    );
+  }
+
   /// 流式下载到临时目录，成功返回文件完整路径。
   ///
   /// [onProgress] 参数 0.0~1.0（服务端未返回长度时上报 -1 表示不确定），
   /// 取所有并发流里最快的那个。单个候选连接超时 15s、连续 [stallTimeout]
-  /// 收不到字节才判定卡死；全部候选失败才返回 null。
+  /// 收不到字节才判定卡死；没有候选通过校验才返回 null。
+  ///
+  /// [expectedSha256] 是 GitHub API 给出的资产摘要：传了就只认与它一致的
+  /// 候选；不传则要求两家独立来源字节一致（见 [IntegrityGate]）。
+  /// [onPhase] 在第一路候选下完、开始校验时回调一次。
   static Future<String?> download(
     String assetUrl, {
     String? fileName,
     void Function(double progress)? onProgress,
+    void Function(UpdatePhase phase)? onPhase,
+    String? expectedSha256,
     HttpClient? client,
 
     /// 连续多久收不到数据判定该候选卡死；测试注入用。
@@ -43,31 +79,40 @@ class UpdateDownloader {
     List<String>? urls,
   }) async {
     final String name = fileName ?? assetUrl.split('/').last.split('?').first;
+    // 文件名来自地址末段：先挡住路径分隔符与 `..`，打开前调用方还要按
+    // 平台约定校验命名。
+    if (!UpdateIntegrity.isSafeFileName(name)) {
+      return null;
+    }
     final Directory dir = directory ?? await getTemporaryDirectory();
     final String savePath =
-        '${dir.path}${Platform.pathSeparator}apexduanju-update-$name';
-
-    // 已完整下载过（文件名含版本，不会串版本）就直接复用：安装授权失败
-    // 后用户再次点击更新时无需重新下载。下载中写入 .part，完成才改名，
-    // 因此存在即代表文件完整。
-    final File cached = File(savePath);
-    if (await cached.exists() && await cached.length() > 0) {
+        '${dir.path}${Platform.pathSeparator}$filePrefix$name';
+    if (await _reuseVerified(savePath, expectedSha256: expectedSha256)) {
       onProgress?.call(1);
       return savePath;
     }
 
-    final List<String>? order = urls == null
-        ? await UpdateMirrorProbe.preferredOrder()
-        : null;
+    final List<String>? order =
+        urls == null ? await UpdateMirrorProbe.preferredOrder() : null;
     final List<String> candidates =
         urls ?? candidateUrls(assetUrl, order: order);
-    return _raceDownload(
-      candidates,
-      savePath,
-      onProgress,
-      client,
-      stallTimeout: stallTimeout,
+    final UpdateRace race = UpdateRace(
+      urls: candidates,
+      savePath: savePath,
+      gate: IntegrityGate(expectedSha256),
+      onProgress: onProgress,
+      onPhase: onPhase,
     );
+    final HttpClient http = client ?? HttpClient();
+    http.connectionTimeout = const Duration(seconds: 15);
+    try {
+      return await race.run(http, stallTimeout: stallTimeout);
+    } finally {
+      // force 关闭会掐断落选流还在传输的连接。
+      if (client == null) {
+        http.close(force: true);
+      }
+    }
   }
 
   /// 单一可信来源的 APK 支持续传。按摘要隔离缓存，安装前由原生再次验证。
@@ -147,176 +192,33 @@ class UpdateDownloader {
     }
   }
 
-  /// 所有候选并发下载，首个完成者胜出并落为正式文件，其余流作废。
-  static Future<String?> _raceDownload(
-    List<String> urls,
-    String savePath,
-    void Function(double progress)? onProgress,
-    HttpClient? externalClient, {
-    required Duration stallTimeout,
+  /// 临时目录里已有同名文件时，只有带「已校验」标记且内容与标记一致才
+  /// 复用（安装授权失败后用户再次点击更新时无需重新下载）。旧版本下载的
+  /// 包没有标记，内容被改过的包标记对不上；有 [expectedSha256] 时标记还
+  /// 必须与它一致，否则一律删掉重下。
+  static Future<bool> _reuseVerified(
+    String savePath, {
+    String? expectedSha256,
   }) async {
-    final HttpClient client = externalClient ?? HttpClient();
-    client.connectionTimeout = const Duration(seconds: 15);
+    final File cached = File(savePath);
+    final File marker = File('$savePath.sha256');
     try {
-      final Completer<String?> winner = Completer<String?>();
-      final _RaceState state = _RaceState(urls.length);
-      for (int i = 0; i < urls.length; i++) {
-        unawaited(
-          _tryDownload(
-            urls[i],
-            savePath,
-            '$savePath.$i.part',
-            client,
-            onProgress: (double value) {
-              final double? report = state.report(value);
-              if (report != null) {
-                onProgress?.call(report);
-              }
-            },
-            isCancelled: () => winner.isCompleted,
-            stallTimeout: stallTimeout,
-          ).then((String? path) {
-            if (path != null) {
-              if (!winner.isCompleted) {
-                winner.complete(path);
-              }
-            } else if (state.allSettled() && !winner.isCompleted) {
-              winner.complete(null);
-            }
-          }),
-        );
-      }
-      return await winner.future;
-    } finally {
-      // force 关闭会掐断落选流还在传输的连接。
-      if (externalClient == null) {
-        client.close(force: true);
-      }
-    }
-  }
-
-  static Future<String?> _tryDownload(
-    String url,
-    String savePath,
-    String partPath,
-    HttpClient client, {
-    required void Function(double progress) onProgress,
-    required bool Function() isCancelled,
-    required Duration stallTimeout,
-  }) async {
-    try {
-      final HttpClientRequest request = await client.getUrl(Uri.parse(url));
-      request.headers.set(HttpHeaders.userAgentHeader, 'ApexDrama-App');
-      request.followRedirects = true;
-      final HttpClientResponse response = await request.close().timeout(
-        const Duration(seconds: 20),
-      );
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>().catchError((Object _) => response);
-        return null;
-      }
-      final int? total = response.contentLength > 0
-          ? response.contentLength
-          : null;
-      final IOSink sink = File(partPath).openWrite();
-      int received = 0;
-      Timer? stall;
-      try {
-        final Completer<void> done = Completer<void>();
-        // 一次性计时器，每收到一块数据就重置：只有「连续 stallTimeout
-        // 收不到任何字节」才算卡死。用 Timer.periodic 会退化成「整体下载
-        // 必须在 stallTimeout 内完成」，慢速或大包一律被掐断。
-        void resetStall() {
-          stall?.cancel();
-          stall = Timer(stallTimeout, () {
-            if (!done.isCompleted) {
-              done.completeError(const SocketException('download stalled'));
-            }
-          });
+      if (await cached.exists() && await cached.length() > 0) {
+        final String? recorded =
+            await marker.exists() ? await marker.readAsString() : null;
+        final String? expected = expectedSha256;
+        if (recorded != null &&
+            (expected == null || recorded == expected) &&
+            recorded ==
+                await UpdateIntegrity.sha256File(savePath)) {
+          return true;
         }
-
-        resetStall();
-        late StreamSubscription<List<int>> sub;
-        sub = response.listen(
-          (List<int> chunk) {
-            if (isCancelled()) {
-              sub.cancel();
-              if (!done.isCompleted) {
-                done.complete();
-              }
-              return;
-            }
-            received += chunk.length;
-            sink.add(chunk);
-            resetStall();
-            onProgress(
-              total == null ? -1 : (received / total).clamp(0.0, 1.0),
-            );
-          },
-          onDone: () {
-            if (!done.isCompleted) {
-              done.complete();
-            }
-          },
-          onError: (Object error) {
-            if (!done.isCompleted) {
-              done.completeError(error);
-            }
-          },
-          cancelOnError: true,
-        );
-        await done.future;
-        await sub.cancel();
-        await sink.flush();
-        await sink.close();
-        // 已有别的候选先下完：丢弃自己的半截文件，不覆盖胜出的正式文件。
-        if (isCancelled()) {
-          await _deletePart(partPath);
-          return null;
-        }
-        // 完整收完才改名为正式文件，避免下次误复用半截包。
-        final File target = File(savePath);
-        if (await target.exists()) {
-          await target.delete();
-        }
-        await File(partPath).rename(savePath);
-        return savePath;
-      } catch (_) {
-        await sink.close().catchError((Object _) => sink);
-        await _deletePart(partPath);
-        return null;
-      } finally {
-        stall?.cancel();
       }
     } catch (_) {
-      return null;
+      // 读不了就当没校验过。
     }
+    await cached.delete().catchError((Object _) => cached);
+    await marker.delete().catchError((Object _) => marker);
+    return false;
   }
-
-  static Future<void> _deletePart(String partPath) async {
-    final File partial = File(partPath);
-    if (await partial.exists()) {
-      await partial.delete().catchError((Object _) => partial);
-    }
-  }
-}
-
-/// 并发下载的共享状态：进度只上报最快的流，并统计是否全部失败。
-class _RaceState {
-  _RaceState(this._total);
-
-  final int _total;
-  double _best = 0;
-  int _settled = 0;
-
-  /// 进度比当前最快的高才上报；-1（长度未知）只在尚无已知进度时上报。
-  double? report(double value) {
-    if (value < 0 ? _best > 0 : value <= _best) {
-      return null;
-    }
-    _best = value < 0 ? 0 : value;
-    return value;
-  }
-
-  bool allSettled() => ++_settled >= _total;
 }

@@ -183,7 +183,9 @@ Android / Windows / macOS 默认展示入口（`player_screen` 顶栏 cast 按�
   `context.colors` / `context.isDark` 取值，**不要写死颜色**。
 - `screens/app_shell.dart` 是壳：宽 ≥ 720 用左侧导航栏，否则底部导航；`IndexedStack` 保活五个主 Tab。
 - 文案中文，标识符英文；平台在文字与注释中统称「水果」，不直接点名。
-- 下载页、会员页目前是 UI 壳 / Mock 展示，不代表已接入真实能力。
+- 下载（`services/download/`、`providers/download_providers.dart`）已接入真实能力，会员页仍是 UI 壳 /
+  Mock 展示。成品落在 `<root>/ApexDrama/downloads/<seriesId>/<episodeId>.mp4`，两个 ID 都来自
+  远端接口，落盘前必须过 `DownloadIds.isSafeId`（只认字母数字与 `_` `-`），改写盘路径不要绕过。
 
 ## 更新与发版（摘要，详见 AGENTS.md）
 
@@ -195,6 +197,11 @@ Android / Windows / macOS 默认展示入口（`player_screen` 顶栏 cast 按�
   `app_state/project_info.dart`，改仓库需两处同步。
 - `update_service` 按文件名筛选 Release 资产：`ApexDrama-v<ver>-arm64-v8a.apk`、
   `-armeabi-v7a.apk`、`ApexDrama-<ver>-windows-x64-setup.exe`、`-windows-x64.zip`。命名不符会回退到 Release 页面。
+- 中转镜像只负责传字节，不被信任（`services/update_integrity.dart`）：`downloadUrl` 只认
+  `https://github.com/<本仓库>/releases/…` 下该版本的路径，清单里的 `downloads` 覆盖值同样要过
+  白名单；候选下完先算 SHA-256，有 GitHub API 资产的 `digest` 就按它验，没有就要求两家独立
+  运营的来源字节一致，通过才改名落盘（`update_download_race.dart`）；交给系统打开前文件名还
+  必须是本平台的约定命名。改更新链路时不要绕过 `IntegrityGate`，`launchUrl` 只收 http/https。
 - 版本号只认 tag：`buildNumber = major*100 + minor*10 + patch`，patch 为单数字；
   发版用 `tool/bump_version.ps1`，不要手改。
 - 发版前必须在 `updates.json` 补该版本条目（`notes` 是 Markdown），缺失会让发布脚本直接失败。

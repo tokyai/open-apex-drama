@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:apexduanju/services/download/download_ids.dart';
 import 'package:apexduanju/services/download/download_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -119,5 +120,97 @@ void main() {
     final DownloadSnapshot snapshot =
         await DownloadStore(<String>[root.path]).scan();
     expect(snapshot.dramas, isEmpty);
+  });
+
+  group('路径段校验（ID 来自远端接口）', () {
+    test('isSafeId：字母数字与 _ - 才算合法', () {
+      expect(DownloadIds.isSafeId('7345235185234561027'), isTrue);
+      expect(DownloadIds.isSafeId('season-two-ep1'), isTrue);
+      expect(DownloadIds.isSafeId('e_1'), isTrue);
+      for (final String bad in <String>[
+        '',
+        '..',
+        '../x',
+        'a/b',
+        r'a\b',
+        'a.b',
+        'a b',
+        '第一集',
+        'x\u0000',
+        'a' * 65,
+        // Windows 的保留设备名：拼出来的路径要么落不了盘要么指向设备。
+        'CON',
+        'nul',
+        'COM1',
+      ]) {
+        expect(DownloadIds.isSafeId(bad), isFalse, reason: bad);
+      }
+    });
+
+    test('带路径分隔符或 .. 的 ID 拼不出越界路径', () {
+      expect(
+        () => DownloadStore.episodePath(root.path, '..', 'e1'),
+        throwsArgumentError,
+      );
+      expect(
+        () => DownloadStore.episodePath(root.path, 'd1', '../../e1'),
+        throwsArgumentError,
+      );
+      expect(
+        () => DownloadStore.episodePath(root.path, r'..\..\d1', 'e1'),
+        throwsArgumentError,
+      );
+      expect(
+        () => DownloadStore.episodePath(root.path, 'd1', ''),
+        throwsArgumentError,
+      );
+      // 磁盘上的文件名可能带空格、括号（用户改过名），只要不越界就放行。
+      expect(
+        DownloadStore.episodePath(root.path, 'd1', '第01集 (1)'),
+        endsWith('${Platform.pathSeparator}第01集 (1).mp4'),
+      );
+    });
+
+    test('writeMeta 拒绝非法 ID，且不在磁盘上留下任何东西', () async {
+      await expectLater(
+        DownloadStore.writeMeta(
+          root.path,
+          '../escape',
+          title: 't',
+          coverSeed: <int>[],
+          episodeId: 'e1',
+          episodeNumber: 1,
+        ),
+        throwsArgumentError,
+      );
+      await expectLater(
+        DownloadStore.writeMeta(
+          root.path,
+          'd1',
+          title: 't',
+          coverSeed: <int>[],
+          episodeId: '../escape',
+          episodeNumber: 1,
+        ),
+        throwsArgumentError,
+      );
+      expect(root.listSync(), isEmpty);
+      expect(
+        Directory('${root.parent.path}${Platform.pathSeparator}escape')
+            .existsSync(),
+        isFalse,
+      );
+    });
+
+    test('deleteEpisode 拒绝会越界的剧目录名', () async {
+      await expectLater(
+        DownloadStore.deleteEpisode(root.path, '..', 'e1'),
+        throwsArgumentError,
+      );
+      await expectLater(
+        DownloadStore.deleteEpisode(root.path, 'd1', '../../e1'),
+        throwsArgumentError,
+      );
+    });
   });
 }

@@ -8,6 +8,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// 本仓库某个 tag 下的 Release 资产地址（真实 API 返回的就是这个形态）。
+String gh(String tag, String name) =>
+    'https://github.com/Sxuan-Coder/open-apex-drama/releases/download/$tag/$name';
+
+const String releasePage =
+    'https://github.com/Sxuan-Coder/open-apex-drama/releases/latest';
+
+const String apkDigest =
+    'sha256:89af5211e781c5bd478f4d44bd809ba214b07ee89e69947bc8cde7ad1de297ce';
+
 void main() {
   late HttpServer server;
   late String base;
@@ -36,20 +46,34 @@ void main() {
           'assets': <Map<String, String>>[
             <String, String>{
               'name': 'ApexDrama-v1.5.1-arm64-v8a.apk',
-              'browser_download_url': 'https://example.com/a.apk',
+              'browser_download_url': gh(
+                'v1.5.1',
+                'ApexDrama-v1.5.1-arm64-v8a.apk',
+              ),
+              'digest': apkDigest,
             },
             <String, String>{
               'name': 'ApexDrama-1.5.1-windows-x64-setup.exe',
-              'browser_download_url': 'https://example.com/setup.exe',
+              'browser_download_url': gh(
+                'v1.5.1',
+                'ApexDrama-1.5.1-windows-x64-setup.exe',
+              ),
             },
             // 源码包也是 tar.gz，宽松匹配会挑错：必须认 linux-x64。
             <String, String>{
               'name': 'ApexDrama-1.5.1-source.tar.gz',
-              'browser_download_url': 'https://example.com/source.tar.gz',
+              'browser_download_url': gh(
+                'v1.5.1',
+                'ApexDrama-1.5.1-source.tar.gz',
+              ),
             },
             <String, String>{
               'name': 'ApexDrama-1.5.1-linux-x64.tar.gz',
-              'browser_download_url': 'https://example.com/ApexDrama-1.5.1-linux-x64.tar.gz',
+              'browser_download_url': gh(
+                'v1.5.1',
+                'ApexDrama-1.5.1-linux-x64.tar.gz',
+              ),
+              'digest': 'sha256:${apkDigest.substring(7).toUpperCase()}',
             },
           ],
         });
@@ -69,8 +93,10 @@ void main() {
       expect(info?.version, '1.5.1');
       expect(
         info?.downloadUrl,
-        'https://example.com/ApexDrama-1.5.1-linux-x64.tar.gz',
+        gh('v1.5.1', 'ApexDrama-1.5.1-linux-x64.tar.gz'),
       );
+      // 只取被选中那份资产的摘要，且归一成小写十六进制。
+      expect(info?.sha256, apkDigest.substring(7));
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
@@ -84,12 +110,14 @@ void main() {
       'update.downloadUrl': 'u',
       'update.publishedAt': 'p',
       'update.isPrerelease': true,
+      'update.sha256': 's',
       'update.checkedAt.prerelease': 1,
       'update.version.prerelease': '1.8.3',
       'update.notes.prerelease': 'np',
       'update.downloadUrl.prerelease': 'up',
       'update.publishedAt.prerelease': 'pp',
       'update.isPrerelease.prerelease': true,
+      'update.sha256.prerelease': 'sp',
       'update.channel.v1': 'prerelease',
       'update.mirrorOrder': <String>['xget'],
       'update.mirrorProbedAt': 1,
@@ -103,12 +131,14 @@ void main() {
       'update.downloadUrl',
       'update.publishedAt',
       'update.isPrerelease',
+      'update.sha256',
       'update.checkedAt.prerelease',
       'update.version.prerelease',
       'update.notes.prerelease',
       'update.downloadUrl.prerelease',
       'update.publishedAt.prerelease',
       'update.isPrerelease.prerelease',
+      'update.sha256.prerelease',
     ]) {
       expect(prefs.containsKey(key), isFalse, reason: key);
     }
@@ -289,6 +319,204 @@ void main() {
     expect(info?.version, '1.5.0');
   });
 
+  group('下载地址白名单', () {
+    Map<String, dynamic> asset(
+      String name,
+      String url, {
+      String digest = apkDigest,
+    }) => <String, dynamic>{
+      'name': name,
+      'browser_download_url': url,
+      'digest': digest,
+    };
+
+    Future<UpdateInfo?> checkAssets(List<Map<String, dynamic>> assets) {
+      server.listen((HttpRequest request) {
+        final String body = jsonEncode(<String, dynamic>{
+          'tag_name': 'v1.5.1',
+          'body': 'notes',
+          'assets': assets,
+        });
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..write(body);
+        request.response.close();
+      });
+      return UpdateService.check(
+        '1.5.0',
+        useCache: false,
+        apiUrl: '$base/latest',
+        manifestUrls: <String>['$base/updates.json'],
+        targetOverride: UpdateTarget.android,
+      );
+    }
+
+    test('资产地址不在本仓库该版本的 Release 路径下时回退发布页', () async {
+      final UpdateInfo? info = await checkAssets(<Map<String, dynamic>>[
+        asset('ApexDrama-v1.5.1-arm64-v8a.apk', 'https://example.com/a.apk'),
+      ]);
+      expect(info?.downloadUrl, releasePage);
+      // 发布页不是安装包，不能带着别处的摘要去当校验依据。
+      expect(info?.sha256, isNull);
+    });
+
+    test('别的仓库、别的版本、明文 http、别的 Release 分支都不认', () async {
+      const String name = 'ApexDrama-v1.5.1-arm64-v8a.apk';
+      // 同一个服务端只能挂一次监听：每次请求回当前这一条地址。
+      String current = '';
+      server.listen((HttpRequest request) {
+        final String body = jsonEncode(<String, dynamic>{
+          'tag_name': 'v1.5.1',
+          'body': 'notes',
+          'assets': <Map<String, dynamic>>[asset(name, current)],
+        });
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..write(body);
+        request.response.close();
+      });
+      for (final String bad in <String>[
+        gh('v1.5.1', name).replaceFirst('open-apex-drama', 'attacker-repo'),
+        gh('v1.5.0', name),
+        gh('v1.5.1', name).replaceFirst('https://', 'http://'),
+        'https://github.com/Sxuan-Coder/open-apex-drama/archive/refs/tags/v1.5.1.zip',
+        'https://gh-proxy.com/${gh('v1.5.1', name)}',
+      ]) {
+        current = bad;
+        final UpdateInfo? info = await UpdateService.check(
+          '1.5.0',
+          useCache: false,
+          apiUrl: '$base/latest',
+          manifestUrls: <String>['$base/updates.json'],
+          targetOverride: UpdateTarget.android,
+        );
+        expect(info?.downloadUrl, releasePage, reason: bad);
+        expect(info?.sha256, isNull, reason: bad);
+      }
+    });
+
+    test('缓存里的 downloadUrl 不合规时不吃缓存，重新检查', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'update.checkedAt': DateTime.now().millisecondsSinceEpoch,
+        'update.version': '1.5.1',
+        'update.downloadUrl':
+            'https://evil.example/foo/bar/releases/download/v1.5.1/'
+                'ApexDrama-v1.5.1-arm64-v8a.apk',
+        'update.notes': 'cached',
+      });
+      final String url = gh('v1.5.1', 'ApexDrama-v1.5.1-arm64-v8a.apk');
+      server.listen((HttpRequest request) {
+        final String body = jsonEncode(<String, dynamic>{
+          'tag_name': 'v1.5.1',
+          'body': 'fresh',
+          'assets': <Map<String, dynamic>>[
+            asset('ApexDrama-v1.5.1-arm64-v8a.apk', url),
+          ],
+        });
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..write(body);
+        request.response.close();
+      });
+      final UpdateInfo? info = await UpdateService.check(
+        '1.5.0',
+        apiUrl: '$base/latest',
+        manifestUrls: <String>['$base/updates.json'],
+        targetOverride: UpdateTarget.android,
+      );
+      expect(info?.downloadUrl, url);
+    });
+
+    test('digest 随更新信息写进缓存，窗口内复用', () async {
+      final String url = gh('v1.5.1', 'ApexDrama-v1.5.1-arm64-v8a.apk');
+      final UpdateInfo? first = await checkAssets(<Map<String, dynamic>>[
+        asset('ApexDrama-v1.5.1-arm64-v8a.apk', url),
+      ]);
+      expect(first?.downloadUrl, url);
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('update.sha256'), apkDigest.substring(7));
+
+      // 服务端关掉后仍能拿到同一份结果，说明走的是缓存，且摘要没丢。
+      await server.close(force: true);
+      final UpdateInfo? cached = await UpdateService.check(
+        '1.5.0',
+        apiUrl: '$base/latest',
+        manifestUrls: <String>['$base/updates.json'],
+        targetOverride: UpdateTarget.android,
+      );
+      expect(cached?.downloadUrl, url);
+      expect(cached?.sha256, apkDigest.substring(7));
+    });
+
+    test('清单里的 downloads 指向别处时忽略，按命名规则拼装', () async {
+      server.listen((HttpRequest request) {
+        if (request.uri.path == '/latest') {
+          request.response.statusCode = HttpStatus.forbidden;
+          request.response.close();
+          return;
+        }
+        final String body = jsonEncode(<String, dynamic>{
+          '1.5.1': <String, dynamic>{
+            'date': '2026-11-19',
+            'notes': 'manifest',
+            'downloads': <String, String>{
+              'linux-x64': 'https://attacker.example/ApexDrama-1.5.1-linux-x64.tar.gz',
+            },
+          },
+        });
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..write(body);
+        request.response.close();
+      });
+      final UpdateInfo? info = await UpdateService.check(
+        '1.5.0',
+        useCache: false,
+        apiUrl: '$base/latest',
+        manifestUrls: <String>['$base/updates.json'],
+        targetOverride: UpdateTarget.linux,
+      );
+      expect(
+        info?.downloadUrl,
+        gh('v1.5.1', 'ApexDrama-1.5.1-linux-x64.tar.gz'),
+      );
+      // 清单没有摘要：这条路径只能靠下载器的两家一致来把关。
+      expect(info?.sha256, isNull);
+    });
+
+    test('清单里的 downloads 是本仓库该版本资产时沿用', () async {
+      final String url = gh('v1.5.1', 'ApexDrama-1.5.1-linux-x64.tar.gz');
+      server.listen((HttpRequest request) {
+        if (request.uri.path == '/latest') {
+          request.response.statusCode = HttpStatus.forbidden;
+          request.response.close();
+          return;
+        }
+        final String body = jsonEncode(<String, dynamic>{
+          '1.5.1': <String, dynamic>{
+            'date': '2026-11-19',
+            'notes': 'manifest',
+            'downloads': <String, String>{'linux-x64': url},
+          },
+        });
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..write(body);
+        request.response.close();
+      });
+      final UpdateInfo? info = await UpdateService.check(
+        '1.5.0',
+        useCache: false,
+        apiUrl: '$base/latest',
+        manifestUrls: <String>['$base/updates.json'],
+        targetOverride: UpdateTarget.linux,
+      );
+      expect(info?.downloadUrl, url);
+    });
+  });
+
   test('API 与清单都失败时抛出 UpdateException', () async {
     server.listen((HttpRequest request) {
       request.response.statusCode = HttpStatus.internalServerError;
@@ -319,8 +547,11 @@ void main() {
       'assets': <Map<String, String>>[
         <String, String>{
           'name': 'ApexDrama-v${tag.replaceFirst('v', '')}-arm64-v8a.apk',
-          'browser_download_url':
-              'https://example.com/${tag.replaceFirst('v', '')}.apk',
+          'browser_download_url': gh(
+            tag,
+            'ApexDrama-v${tag.replaceFirst('v', '')}-arm64-v8a.apk',
+          ),
+          'digest': apkDigest,
         },
       ],
     };
@@ -347,12 +578,19 @@ void main() {
         releasesUrl: '$base/releases',
         manifestUrls: <String>['$base/updates.json'],
         channel: UpdateChannel.prerelease,
+        targetOverride: UpdateTarget.android,
       );
 
       expect(info, isNotNull);
       expect(info!.version, '1.8.3');
       expect(info.isPrerelease, isTrue);
       expect(info.notes, '## 尝鲜');
+      // 列表接口的资产同样带 digest。
+      expect(
+        info.downloadUrl,
+        gh('v1.8.3', 'ApexDrama-v1.8.3-arm64-v8a.apk'),
+      );
+      expect(info.sha256, apkDigest.substring(7));
     });
 
     test('最大版本不比当前新时返回 null', () async {

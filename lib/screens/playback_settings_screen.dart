@@ -479,7 +479,7 @@ class _OptionSheet<T> extends StatelessWidget {
     final AppColors colors = context.colors;
     return SafeArea(
       top: false,
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,

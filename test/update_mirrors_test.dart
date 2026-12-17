@@ -44,5 +44,13 @@ void main() {
         direct,
       ]);
     });
+
+    test('镜像主机名反查镜像 id，未知主机返回 null', () {
+      expect(UpdateMirrors.idForHost('gh-proxy.com'), 'gh-proxy');
+      expect(UpdateMirrors.idForHost('ghfast.top'), 'ghfast');
+      expect(UpdateMirrors.idForHost('xget.xi-xu.me'), 'xget');
+      expect(UpdateMirrors.idForHost('github.com'), isNull);
+      expect(UpdateMirrors.idForHost('example.com'), isNull);
+    });
   });
 }

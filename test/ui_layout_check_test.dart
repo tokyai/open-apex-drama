@@ -1403,11 +1403,13 @@ void main() {
     expect(find.text('倍速播放'), findsOneWidget);
     expect(find.text('0.5x'), findsOneWidget);
     expect(find.text('2.0x'), findsOneWidget);
+    expect(find.text('4.0x'), findsOneWidget);
+    expect(find.text('5.0x'), findsOneWidget);
 
-    // 选中 1.5x：面板关闭，倍速状态同步到按钮 label（移动端布局下两处同步）。
-    await tester.tap(find.text('1.5x'));
+    // 选中 5x 后关闭面板，并同步两处倍速按钮的文案。
+    await tester.tap(find.text('5.0x'));
     await tester.pumpAndSettle();
-    expect(find.text('1.5x'), findsWidgets);
+    expect(find.text('5x'), findsWidgets);
     expect(find.text('倍速'), findsNothing);
     expect(tester.takeException(), isNull);
   });

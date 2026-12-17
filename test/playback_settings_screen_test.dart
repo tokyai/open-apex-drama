@@ -40,21 +40,28 @@ void main() {
     expect(prefs.getDouble('playback.rate.v1'), 1.5);
   });
 
-  testWidgets('新增的 2.5x / 3x 档位可选中并落盘', (WidgetTester tester) async {
+  testWidgets('4x、5x、6x 均可在短窗口中选中并落盘', (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 400);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
     await pumpScreen(tester);
-
-    await tester.tap(find.text('默认倍速'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('2.5x'), findsOneWidget);
-    expect(find.text('3x'), findsOneWidget);
-
-    await tester.tap(find.text('3x'));
-    await tester.pumpAndSettle();
-
-    expect(playbackRateNotifier.value, 3.0);
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    expect(prefs.getDouble('playback.rate.v1'), 3.0);
+
+    for (final int rate in <int>[4, 5, 6]) {
+      await tester.tap(find.text('默认倍速'));
+      await tester.pumpAndSettle();
+      expect(find.text('2.5x'), findsOneWidget);
+      expect(find.text('3x'), findsOneWidget);
+      final Finder option = find.text('${rate}x');
+      await tester.ensureVisible(option);
+      await tester.pumpAndSettle();
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+
+      expect(playbackRateNotifier.value, rate.toDouble());
+      expect(prefs.getDouble('playback.rate.v1'), rate.toDouble());
+    }
   });
 
   testWidgets('默认清晰度可改为指定档位并记住', (WidgetTester tester) async {

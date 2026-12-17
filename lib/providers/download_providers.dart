@@ -11,6 +11,7 @@ import '../models/drama.dart';
 import '../data/repository/repositories.dart';
 import '../models/playback.dart';
 import '../player/video_output.dart' show kCdnUserAgent;
+import '../services/download/download_ids.dart';
 import '../services/download/download_media.dart';
 import '../services/download/download_store.dart';
 import '../services/download/download_task.dart';
@@ -160,6 +161,10 @@ class DownloadManager {
     _running++;
     final String id = item.episodeId;
     try {
+      // 编号来自远端接口，会直接拼进磁盘路径：不合规就地失败，不取址。
+      if (!DownloadIds.isSafeId(item.dramaId) || !DownloadIds.isSafeId(id)) {
+        throw DownloadUnsupported('这一集的编号异常，暂不支持下载');
+      }
       final PlaybackRepository repo = _ref.read(playbackRepositoryProvider);
       final PlaybackBundle bundle = await repo.resolveForPlayback(id);
       if (_cancelledIds.remove(id)) {

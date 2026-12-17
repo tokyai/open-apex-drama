@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/sync_providers.dart';
 import '../services/webdav_client.dart';
 import '../services/webdav_sync_settings.dart';
+import '../services/webdav_transport.dart';
 import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
 import '../widgets/app_pill_button.dart';
@@ -249,11 +250,22 @@ class _WebDavSyncScreenState extends ConsumerState<WebDavSyncScreen> {
                         const _SectionCaption('服务器设置'),
                         _SectionCard(
                           children: <Widget>[
-                            _FieldRow(
-                              label: '服务器地址',
-                              controller: _serverController,
-                              hint: WebDavConfig.defaultServerUrl,
-                              keyboardType: TextInputType.url,
+                            // 明文 HTTP 的风险提示随输入即时变化。
+                            ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _serverController,
+                              builder: (
+                                BuildContext context,
+                                TextEditingValue _,
+                                Widget? _,
+                              ) => _FieldRow(
+                                label: '服务器地址',
+                                controller: _serverController,
+                                hint: WebDavConfig.defaultServerUrl,
+                                keyboardType: TextInputType.url,
+                                note: plaintextHttpWarning(
+                                  _serverController.text,
+                                ),
+                              ),
                             ),
                             _FieldRow(
                               label: '账号',
@@ -559,6 +571,7 @@ class _FieldRow extends StatelessWidget {
     this.suffix,
     this.keyboardType,
     this.showDivider = true,
+    this.note,
   });
 
   final String label;
@@ -569,9 +582,13 @@ class _FieldRow extends StatelessWidget {
   final TextInputType? keyboardType;
   final bool showDivider;
 
+  /// 输入框下方的常驻提示（如明文 HTTP 风险）；null 不显示。
+  final String? note;
+
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
+    final String? note = this.note;
     return Column(
       children: <Widget>[
         Padding(
@@ -619,6 +636,17 @@ class _FieldRow extends StatelessWidget {
                   ?suffix,
                 ],
               ),
+              if (note != null) ...<Widget>[
+                const SizedBox(height: 6),
+                Text(
+                  note,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.3,
+                    color: colors.accentText,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

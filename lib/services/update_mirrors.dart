@@ -65,6 +65,16 @@ class UpdateMirrors {
     return urls;
   }
 
+  /// 镜像主机名 → 镜像 id；不是已知镜像的主机返回 null。
+  static String? idForHost(String host) {
+    for (final MapEntry<String, String> entry in _prefixes.entries) {
+      if (Uri.parse(entry.value).host == host) {
+        return entry.key;
+      }
+    }
+    return Uri.parse('$_xgetPrefix/').host == host ? xgetId : null;
+  }
+
   static String? _xgetUrl(String assetUrl) {
     final Uri? uri = Uri.tryParse(assetUrl);
     if (uri == null || uri.host != 'github.com') {

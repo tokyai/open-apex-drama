@@ -41,6 +41,8 @@ dependencies:
   open_filex: ^5.0.0
   # WebDAV 云同步（GET/PUT/MKCOL/PROPFIND 自定义方法 + 基础认证）。
   http: ^1.6.0
+  # 应用内更新包的 SHA-256 校验（lib/services/update_integrity.dart）。
+  crypto: ^3.0.6
   share_plus: ^13.3.1
   flutter_cache_manager: ^3.5.0
   file_picker: ^13.4.1
