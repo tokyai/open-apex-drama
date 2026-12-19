@@ -21,7 +21,12 @@ import 'recent_updates_screen.dart';
 import 'search_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.onOpenRankTab, this.onOpenUpdatesTab});
+
+  /// 桌面宽窗下由 AppShell 注入：榜单 / 最近更新已是一级页签，点首页入口
+  /// 直接切页签；窄窗（移动底部导航）为 null 或不生效，仍走 push。
+  final VoidCallback? onOpenRankTab;
+  final VoidCallback? onOpenUpdatesTab;
 
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
@@ -80,7 +85,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     openSearch(context);
   }
 
+  /// 与 AppShell 相同的宽窗断点：达到即为桌面布局（侧栏一级页签）。
+  static const double _wideLayoutBreakpoint = 720;
+
+  bool get _wideLayout =>
+      MediaQuery.sizeOf(context).width >= _wideLayoutBreakpoint;
+
   void _openRank() {
+    if (_wideLayout && widget.onOpenRankTab != null) {
+      widget.onOpenRankTab!();
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (BuildContext _) => const RankScreen(),
@@ -89,6 +104,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   void _openUpdates() {
+    if (_wideLayout && widget.onOpenUpdatesTab != null) {
+      widget.onOpenUpdatesTab!();
+      return;
+    }
     openRecentUpdates(context);
   }
 

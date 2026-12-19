@@ -17,6 +17,34 @@ import '../recommend_rotation.dart';
 import '../remote/openhongguo_service.dart';
 import 'repositories.dart';
 
+/// 两个仓库共用的 SDK 调用包装：拿客户端、执行、失败时翻译并记诊断日志。
+///
+/// 取址的结果要回报给签名服务的熔断器：成功说明签名服务恢复了（清零冷却），
+/// 被服务端拒绝说明内置签名这条路也不通（缩短冷却，尽早回头探测）。
+Future<T> _guardSdk<T>(
+  OpenhongguoService service,
+  NetOp op,
+  Future<T> Function(OpenhongguoClient client) run,
+) async {
+  final Stopwatch stopwatch = Stopwatch()..start();
+  try {
+    final OpenhongguoClient client = await service.client();
+    final T result = await run(client);
+    if (op == NetOp.resolve) {
+      OpenhongguoService.noteResolveSucceeded(client);
+    }
+    return result;
+  } catch (error) {
+    final ApiException translated =
+        OpenhongguoService.translate(error, elapsed: stopwatch.elapsed);
+    if (op == NetOp.resolve && translated.code == 'ANONYMOUS_LIMITED') {
+      OpenhongguoService.noteResolveRejected();
+    }
+    recordNetError(op: op, error: translated);
+    throw translated;
+  }
+}
+
 /// 基于水果端 SDK 的实现。
 class SdkCatalogRepository implements CatalogRepository {
   SdkCatalogRepository({
@@ -43,14 +71,7 @@ class SdkCatalogRepository implements CatalogRepository {
     NetOp op,
     Future<T> Function(OpenhongguoClient client) run,
   ) async {
-    try {
-      final OpenhongguoClient client = await _service.client();
-      return await run(client);
-    } catch (error) {
-      final ApiException translated = OpenhongguoService.translate(error);
-      recordNetError(op: op, error: translated);
-      throw translated;
-    }
+    return _guardSdk<T>(_service, op, run);
   }
 
   @override
@@ -693,14 +714,7 @@ class SdkPlaybackRepository implements PlaybackRepository {
     NetOp op,
     Future<T> Function(OpenhongguoClient client) run,
   ) async {
-    try {
-      final OpenhongguoClient client = await _service.client();
-      return await run(client);
-    } catch (error) {
-      final ApiException translated = OpenhongguoService.translate(error);
-      recordNetError(op: op, error: translated);
-      throw translated;
-    }
+    return _guardSdk<T>(_service, op, run);
   }
 
   @override

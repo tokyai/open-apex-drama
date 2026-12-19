@@ -25,7 +25,10 @@ void openRecentUpdates(BuildContext context) {
 
 /// 最近更新页：按日期查看当天上线的短剧。
 class RecentUpdatesScreen extends ConsumerStatefulWidget {
-  const RecentUpdatesScreen({super.key});
+  const RecentUpdatesScreen({super.key, this.showBack = true});
+
+  /// 从首页 push 进入时显示返回；作为桌面一级页签时由 AppShell 传 false。
+  final bool showBack;
 
   @override
   ConsumerState<RecentUpdatesScreen> createState() =>
@@ -95,7 +98,7 @@ class _RecentUpdatesScreenState extends ConsumerState<RecentUpdatesScreen> {
       body: AmbientGlow(
         child: Column(
           children: <Widget>[
-            const PageHeader(title: '最近更新'),
+            PageHeader(title: '最近更新', showBack: widget.showBack),
             SizedBox(
               height: 46,
               // 只有 15 个日期，全部构建后用 ensureVisible 居中「今天」。

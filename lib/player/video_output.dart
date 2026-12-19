@@ -72,9 +72,20 @@ VideoControllerConfiguration videoOutputConfiguration(VideoOutputMode mode) {
         hwdec: 'auto-safe',
       );
     case VideoOutputMode.texture:
-      // 决断实验：enableHardwareAcceleration=false 排查 ANGLE/D3D11 路径死锁。
-      return const VideoControllerConfiguration(
-        enableHardwareAcceleration: false,
+      // Windows 走 fork 的 D3D11 渲染后端（libmpv 0.42，issue #132）：
+      // 开启硬件加速时原生侧建 D3D11 render API 直渲共享纹理；初始化
+      // 失败（如无可用适配器）时插件内部自动回落 S/W 渲染，不黑屏。
+      // hwdec 在此不显式设置，保持 mpv 默认 auto——硬解不可用
+      // （不支持的编码等）时 mpv 自行回落软解，输出仍走同一纹理管线。
+      // Linux 保持关闭：Linux 修复（#1466）仍走软件渲染路径。
+      // Darwin（iOS / macOS）不能沿用软件路径：原生侧会退到 TextureSW，
+      // 走 mpv 软件 render API，每帧转成 bgr0 后由 CPU 拷进 CVPixelBuffer，
+      // 1080p 播放时 CPU 飙升、机身严重发热（issue #125）。Darwin 走默认 TextureHW。
+      return VideoControllerConfiguration(
+        enableHardwareAcceleration:
+            defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows,
       );
   }
 }

@@ -182,9 +182,13 @@ class _FocusRingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // 宽高比悬殊的短条（如桌面侧边栏的胶囊条目）按胶囊半径画，
+    // 否则固定小圆角矩形会跟条目本身的胶囊形打架。
+    final bool pillLike = rect.height > 0 && rect.width >= rect.height * 3;
+    final double radius = pillLike ? rect.height / 2 : 10;
     final RRect rr = RRect.fromRectAndRadius(
       rect.inflate(2),
-      const Radius.circular(10),
+      Radius.circular(radius),
     );
     // 先画一圈深色打底，浅色封面上也能看清。
     canvas.drawRRect(
