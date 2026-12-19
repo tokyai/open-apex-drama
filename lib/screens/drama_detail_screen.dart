@@ -17,8 +17,7 @@ import '../multi_source/source_adapter.dart';
 import '../providers/data_providers.dart';
 import '../providers/watch_providers.dart';
 import '../services/drama_share.dart';
-import '../theme/app_colors.dart';
-import '../theme/app_theme.dart';
+import '../theme/detail_palette.dart';
 import '../widgets/app_pill_button.dart';
 import '../widgets/drama_detail_desktop_body.dart';
 import '../widgets/episode_ranges.dart';
@@ -189,20 +188,20 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     final List<Drama> related = detail?.recommend ?? _related;
     final String recommendTitle = detail?.recommendTitle ?? '相关推荐';
 
-    // The detail page is always dark, so it also uses the dark token set even
-    // when the rest of the app is in light mode.
-    return Theme(
-      data: AppTheme.dark,
-      child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: const SystemUiOverlayStyle(
+    // 详情页跟随全局明暗主题：不再强制深色，配色统一走 DetailPalette。
+    final DetailPalette palette = DetailPalette.of(context);
+    final bool isDark = palette.isDark;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle(
           statusBarColor: Colors.transparent,
-          statusBarIconBrightness: Brightness.light,
-          statusBarBrightness: Brightness.dark,
-          systemNavigationBarColor: AppTokens.detailBackground,
-          systemNavigationBarIconBrightness: Brightness.light,
+          statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+          systemNavigationBarColor: palette.background,
+          systemNavigationBarIconBrightness:
+              isDark ? Brightness.light : Brightness.dark,
         ),
         child: Scaffold(
-          backgroundColor: AppTokens.detailBackground,
+          backgroundColor: palette.background,
           body: Stack(
             children: <Widget>[
               Positioned(
@@ -305,7 +304,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   height: 1.7,
-                                  color: Colors.white.withValues(alpha: 0.60),
+                                  color: palette.textSecondary,
                                 ),
                               ),
                               const SizedBox(height: 18),
@@ -401,7 +400,6 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
             ],
           ),
         ),
-      ),
     );
   }
 
@@ -464,13 +462,14 @@ class _SeasonRowState extends State<_SeasonRow> {
         itemBuilder: (BuildContext context, int index) {
           final SeasonInfo season = widget.seasons[index];
           final bool selected = index == widget.selectedIndex;
+          final DetailPalette palette = DetailPalette.of(context);
           return Semantics(
             button: true,
             selected: selected,
             child: Material(
               color: selected
-                  ? const Color(0xFFE6E4EA)
-                  : AppTokens.immersiveSurfaceRaised,
+                  ? palette.chipSelectedBg
+                  : palette.surfaceMuted,
               borderRadius: BorderRadius.circular(10),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
@@ -489,8 +488,8 @@ class _SeasonRowState extends State<_SeasonRow> {
                             ? FontWeight.w700
                             : FontWeight.w500,
                         color: selected
-                            ? AppTokens.immersiveAccentDeep
-                            : Colors.white.withValues(alpha: 0.72),
+                            ? palette.chipSelectedFg
+                            : palette.textSecondary,
                       ),
                     ),
                   ),
@@ -513,11 +512,12 @@ class _DetailErrorRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DetailPalette palette = DetailPalette.of(context);
     return Material(
-      color: AppTokens.immersiveSurfaceRaised,
+      color: palette.surfaceMuted,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
-        side: const BorderSide(color: AppTokens.immersiveHairline, width: 0.8),
+        side: BorderSide(color: palette.hairline, width: 0.8),
       ),
       child: InkWell(
         onTap: onRetry,
@@ -526,10 +526,10 @@ class _DetailErrorRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Row(
             children: <Widget>[
-              const Icon(
+              Icon(
                 Icons.cloud_off_rounded,
                 size: 14,
-                color: AppTokens.immersiveTextTertiary,
+                color: palette.textTertiary,
               ),
               const SizedBox(width: 7),
               Expanded(
@@ -540,7 +540,7 @@ class _DetailErrorRow extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 11,
                     height: 1.25,
-                    color: Colors.white.withValues(alpha: 0.55),
+                    color: palette.textSecondary,
                   ),
                 ),
               ),
@@ -567,6 +567,7 @@ class _DetailTopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DetailPalette palette = DetailPalette.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 2, 8, 0),
       child: Row(
@@ -574,10 +575,10 @@ class _DetailTopBar extends StatelessWidget {
           IconButton(
             tooltip: '返回',
             onPressed: () => Navigator.of(context).maybePop(),
-            icon: const Icon(
+            icon: Icon(
               Icons.arrow_back_ios_new_rounded,
               size: 19,
-              color: Colors.white,
+              color: palette.icon,
             ),
             constraints: const BoxConstraints.tightFor(width: 44, height: 44),
           ),
@@ -590,19 +591,17 @@ class _DetailTopBar extends StatelessWidget {
                   ? Icons.star_rounded
                   : Icons.star_outline_rounded,
               size: 22,
-              color: isFavorite
-                  ? AppTokens.immersiveAccentBright
-                  : Colors.white,
+              color: isFavorite ? palette.accentBright : palette.icon,
             ),
             constraints: const BoxConstraints.tightFor(width: 44, height: 44),
           ),
           IconButton(
             tooltip: '分享',
             onPressed: () => DramaShare.share(context, drama.title),
-            icon: const Icon(
+            icon: Icon(
               Icons.ios_share_rounded,
               size: 20,
-              color: Colors.white,
+              color: palette.icon,
             ),
             constraints: const BoxConstraints.tightFor(width: 44, height: 44),
           ),
@@ -619,6 +618,7 @@ class _DetailHead extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DetailPalette palette = DetailPalette.of(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -628,12 +628,12 @@ class _DetailHead extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: Colors.white.withValues(alpha: 0.08),
+              color: palette.posterBorder,
               width: 0.8,
             ),
             boxShadow: <BoxShadow>[
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.35),
+                color: palette.posterShadow,
                 blurRadius: 18,
                 offset: const Offset(0, 8),
               ),
@@ -654,12 +654,12 @@ class _DetailHead extends StatelessWidget {
                 drama.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 22,
                   height: 1.25,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.2,
-                  color: Colors.white,
+                  color: palette.textPrimary,
                 ),
               ),
               const SizedBox(height: 7),
@@ -670,7 +670,7 @@ class _DetailHead extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 11.5,
                   height: 1.2,
-                  color: Colors.white.withValues(alpha: 0.52),
+                  color: palette.textTertiary,
                 ),
               ),
               const SizedBox(height: 20),
@@ -683,11 +683,11 @@ class _DetailHead extends StatelessWidget {
                   if (drama.rating > 0)
                     Text(
                       '${drama.ratingLabel}分',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         height: 1.2,
                         fontWeight: FontWeight.w700,
-                        color: AppTokens.immersiveAccentBright,
+                        color: palette.accent,
                       ),
                     ),
                   if (drama.viewers.isNotEmpty)
@@ -696,7 +696,7 @@ class _DetailHead extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11.5,
                         height: 1.2,
-                        color: Colors.white.withValues(alpha: 0.58),
+                        color: palette.textSecondary,
                       ),
                     ),
                 ],
@@ -709,7 +709,7 @@ class _DetailHead extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 11.5,
                   height: 1.2,
-                  color: Colors.white.withValues(alpha: 0.48),
+                  color: palette.textTertiary,
                 ),
               ),
             ],
@@ -913,6 +913,7 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
   }
 
   Widget _buildSection(BuildContext context, int pageSize, Widget? child) {
+    final DetailPalette palette = DetailPalette.of(context);
     final int total = widget.episodes?.length ?? widget.fallbackEpisodes;
     final canDownload = !SourceId.isExternal(widget.drama.id);
     final EpisodeRange range = EpisodeRange(
@@ -931,7 +932,7 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
             style: TextStyle(
               fontSize: 11.5,
               height: 1.2,
-              color: Colors.white.withValues(alpha: 0.48),
+              color: palette.textTertiary,
             ),
           ),
           const SizedBox(height: 8),
@@ -947,7 +948,7 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
             '该季暂未开播',
             style: TextStyle(
               fontSize: 12.5,
-              color: Colors.white.withValues(alpha: 0.60),
+              color: palette.textSecondary,
             ),
           )
         else ...<Widget>[
@@ -979,7 +980,7 @@ class _EpisodeSectionState extends State<_EpisodeSection> {
                 '点选要缓存的集（长按单集也可直接下载）',
                 style: TextStyle(
                   fontSize: 11.5,
-                  color: Colors.white.withValues(alpha: 0.48),
+                  color: palette.textTertiary,
                 ),
               ),
             ),
@@ -1075,11 +1076,12 @@ class _EpisodeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DetailPalette palette = DetailPalette.of(context);
     final Color background = !enabled
-        ? AppTokens.immersiveSurfaceRaised.withValues(alpha: 0.5)
+        ? palette.surfaceMuted.withValues(alpha: 0.5)
         : selected
-        ? const Color(0xFFE6E4EA)
-        : AppTokens.immersiveSurfaceRaised;
+        ? palette.chipSelectedBg
+        : palette.surfaceMuted;
     return Material(
       color: background,
       borderRadius: BorderRadius.circular(10),
@@ -1099,10 +1101,10 @@ class _EpisodeChip extends StatelessWidget {
                 height: 1.1,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 color: !enabled
-                    ? Colors.white.withValues(alpha: 0.34)
+                    ? palette.textDisabled
                     : selected
-                    ? AppTokens.immersiveAccentDeep
-                    : Colors.white.withValues(alpha: 0.76),
+                    ? palette.chipSelectedFg
+                    : palette.textPrimary,
               ),
             ),
           ),
@@ -1122,6 +1124,7 @@ class _SynopsisSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DetailPalette palette = DetailPalette.of(context);
     final List<(String, String)> rows = <(String, String)>[
       ('分类', drama.category),
       ('类型', drama.kind),
@@ -1147,7 +1150,7 @@ class _SynopsisSection extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 11.5,
                       height: 1.2,
-                      color: Colors.white.withValues(alpha: 0.40),
+                      color: palette.textTertiary,
                     ),
                   ),
                 ),
@@ -1157,7 +1160,7 @@ class _SynopsisSection extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 12.5,
                       height: 1.2,
-                      color: Colors.white.withValues(alpha: 0.82),
+                      color: palette.textPrimary,
                     ),
                   ),
                 ),
@@ -1177,10 +1180,10 @@ class _SynopsisSection extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 decoration: BoxDecoration(
-                  color: AppTokens.immersiveSurfaceRaised,
+                  color: palette.surfaceMuted,
                   borderRadius: BorderRadius.circular(7),
                   border: Border.all(
-                    color: AppTokens.immersiveHairline,
+                    color: palette.hairline,
                     width: 0.8,
                   ),
                 ),
@@ -1189,7 +1192,7 @@ class _SynopsisSection extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 10.5,
                     height: 1.2,
-                    color: Colors.white.withValues(alpha: 0.66),
+                    color: palette.textSecondary,
                   ),
                 ),
               ),
@@ -1201,7 +1204,7 @@ class _SynopsisSection extends StatelessWidget {
             Icon(
               Icons.update_rounded,
               size: 14,
-              color: Colors.white.withValues(alpha: 0.42),
+              color: palette.textTertiary,
             ),
             const SizedBox(width: 5),
             Text(
@@ -1209,7 +1212,7 @@ class _SynopsisSection extends StatelessWidget {
               style: TextStyle(
                 fontSize: 11,
                 height: 1.2,
-                color: Colors.white.withValues(alpha: 0.42),
+                color: palette.textTertiary,
               ),
             ),
           ],
@@ -1227,6 +1230,7 @@ class _RelatedCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final DetailPalette palette = DetailPalette.of(context);
     return SizedBox(
       width: 108,
       child: InkWell(
@@ -1250,7 +1254,7 @@ class _RelatedCard extends StatelessWidget {
               style: TextStyle(
                 fontSize: 11.5,
                 height: 1.35,
-                color: Colors.white.withValues(alpha: 0.84),
+                color: palette.textPrimary,
               ),
             ),
           ],

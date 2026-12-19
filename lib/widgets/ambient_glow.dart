@@ -14,6 +14,27 @@ class AmbientGlow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        AmbientGlowBackdrop(bottomGlow: bottomGlow),
+        child,
+      ],
+    );
+  }
+}
+
+/// 供宽窗外壳铺底：光晕铺满整个窗口（含玻璃侧边栏身后区域），
+/// 侧边栏在其上叠半透明渐变做出液态玻璃感。
+/// 内容页自身的 AmbientGlow 会再画一遍（其不透明 page 底色会盖住
+/// 内容区这层），所以内容区视觉不变。
+class AmbientGlowBackdrop extends StatelessWidget {
+  const AmbientGlowBackdrop({super.key, this.bottomGlow = false});
+
+  final bool bottomGlow;
+
+  @override
+  Widget build(BuildContext context) {
     final AppColors colors = context.colors;
     final double strength = context.isDark ? 0.62 : 1;
     return Stack(
@@ -28,18 +49,16 @@ class AmbientGlow extends StatelessWidget {
             color: colors.glowPrimary.withValues(alpha: strength),
           ),
         ),
-        if (bottomGlow)
-          Positioned(
-            bottom: -210,
-            left: -150,
-            child: _Glow(
-              size: 440,
-              color: colors.glowSecondary.withValues(
-                alpha: context.isDark ? 0.45 : 1,
-              ),
+        Positioned(
+          bottom: -210,
+          left: -150,
+          child: _Glow(
+            size: 440,
+            color: colors.glowSecondary.withValues(
+              alpha: context.isDark ? 0.45 : 1,
             ),
           ),
-        child,
+        ),
       ],
     );
   }

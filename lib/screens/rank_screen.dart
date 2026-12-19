@@ -16,7 +16,10 @@ import '../widgets/rank_tab_bar.dart';
 import 'drama_detail_screen.dart';
 
 class RankScreen extends ConsumerStatefulWidget {
-  const RankScreen({super.key});
+  const RankScreen({super.key, this.showBack = true});
+
+  /// 从首页 push 进入时显示返回；作为桌面一级页签时由 AppShell 传 false。
+  final bool showBack;
 
   @override
   ConsumerState<RankScreen> createState() => _RankScreenState();
@@ -108,7 +111,7 @@ class _RankScreenState extends ConsumerState<RankScreen> {
       body: AmbientGlow(
         child: Column(
           children: <Widget>[
-            const PageHeader(title: '榜单'),
+            PageHeader(title: '榜单', showBack: widget.showBack),
             Expanded(
               child: SafeArea(
                 top: false,

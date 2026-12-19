@@ -5,7 +5,7 @@ import '../app_state/playback_prefs.dart';
 import '../models/drama.dart';
 import '../models/playback.dart';
 import '../models/series_detail.dart';
-import '../theme/app_colors.dart';
+import '../theme/detail_palette.dart';
 import 'app_pill_button.dart';
 import 'episode_ranges.dart';
 import 'poster_artwork.dart';
@@ -154,7 +154,7 @@ class _LeftInfoPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final AppColors colors = context.colors;
+    final DetailPalette palette = DetailPalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -181,19 +181,24 @@ class _LeftInfoPanel extends StatelessWidget {
                     drama.title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 21,
                       height: 1.3,
                       fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                      color: palette.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 10),
                   if (drama.tags.isNotEmpty)
-                    _metaLine(drama.tags.join(' · '), highlight: true),
+                    _metaLine(
+                      drama.tags.join(' · '),
+                      highlight: true,
+                      palette: palette,
+                    ),
                   _metaLine(
                     '${drama.category} · 共 $totalCount 集'
                     '${drama.kind.isNotEmpty ? ' · ${drama.kind}' : ''}',
+                    palette: palette,
                   ),
                 ],
               ),
@@ -228,10 +233,10 @@ class _LeftInfoPanel extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.04),
+              color: palette.surface,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.08),
+                color: palette.hairline,
                 width: 0.8,
               ),
             ),
@@ -247,7 +252,7 @@ class _LeftInfoPanel extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 12.5,
                     height: 1.65,
-                    color: Colors.white.withValues(alpha: 0.66),
+                    color: palette.textSecondary,
                   ),
                 ),
                 Align(
@@ -261,7 +266,7 @@ class _LeftInfoPanel extends StatelessWidget {
                       ),
                       minimumSize: Size.zero,
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      foregroundColor: colors.accentText,
+                      foregroundColor: palette.accentText,
                     ),
                     child: Text(
                       synopsisExpanded ? '收起简介' : '展开简介',
@@ -277,7 +282,11 @@ class _LeftInfoPanel extends StatelessWidget {
     );
   }
 
-  Widget _metaLine(String text, {bool highlight = false}) {
+  Widget _metaLine(
+    String text, {
+    required DetailPalette palette,
+    bool highlight = false,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 5),
       child: Text(
@@ -287,9 +296,7 @@ class _LeftInfoPanel extends StatelessWidget {
         style: TextStyle(
           fontSize: 12.5,
           height: 1.4,
-          color: highlight
-              ? Colors.white.withValues(alpha: 0.86)
-              : Colors.white.withValues(alpha: 0.56),
+          color: highlight ? palette.textPrimary : palette.textTertiary,
         ),
       ),
     );
@@ -304,17 +311,13 @@ class _FavoritePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final AppColors colors = context.colors;
+    final DetailPalette palette = DetailPalette.of(context);
     return Material(
-      color: isFavorite
-          ? colors.accentSoft
-          : Colors.white.withValues(alpha: 0.06),
+      color: isFavorite ? palette.accentSoft : palette.surfaceMuted,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(999),
         side: BorderSide(
-          color: isFavorite
-              ? colors.accentSoftBorder
-              : Colors.white.withValues(alpha: 0.12),
+          color: isFavorite ? palette.accentSoftBorder : palette.hairline,
           width: 0.9,
         ),
       ),
@@ -331,7 +334,7 @@ class _FavoritePill extends StatelessWidget {
                 Icon(
                   isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
                   size: 18,
-                  color: isFavorite ? colors.accentText : Colors.white,
+                  color: isFavorite ? palette.accentText : palette.textPrimary,
                 ),
                 const SizedBox(width: 6),
                 Text(
@@ -339,7 +342,7 @@ class _FavoritePill extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
-                    color: isFavorite ? colors.accentText : Colors.white,
+                    color: isFavorite ? palette.accentText : palette.textPrimary,
                   ),
                 ),
               ],
@@ -410,7 +413,7 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
   }
 
   Widget _buildPanel(BuildContext context, int pageSize, Widget? child) {
-    final AppColors colors = context.colors;
+    final DetailPalette palette = DetailPalette.of(context);
     final EpisodeRange range = EpisodeRange(
       total: widget.totalCount,
       pageSize: pageSize,
@@ -427,10 +430,10 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.03),
+        color: palette.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: Colors.white.withValues(alpha: 0.08),
+          color: palette.hairline,
           width: 0.8,
         ),
       ),
@@ -439,12 +442,12 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Text(
+              Text(
                 '选集',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
-                  color: Colors.white,
+                  color: palette.textPrimary,
                 ),
               ),
               const SizedBox(width: 10),
@@ -456,7 +459,7 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12.5,
-                    color: Colors.white.withValues(alpha: 0.56),
+                    color: palette.textSecondary,
                   ),
                 ),
               ),
@@ -464,7 +467,7 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
                 TextButton(
                   onPressed: widget.onLocateCurrent,
                   style: TextButton.styleFrom(
-                    foregroundColor: colors.accentText,
+                    foregroundColor: palette.accentText,
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -510,7 +513,7 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
                   '该季暂未开播',
                   style: TextStyle(
                     fontSize: 13,
-                    color: Colors.white.withValues(alpha: 0.55),
+                    color: palette.textTertiary,
                   ),
                 ),
               ),
@@ -537,8 +540,8 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
                     final bool active = ep == widget.selectedEpisode;
                     return Material(
                       color: active
-                          ? AppTokens.immersiveAccentDeep
-                          : Colors.white.withValues(alpha: 0.06),
+                          ? palette.episodeSelectedBg
+                          : palette.surfaceMuted,
                       borderRadius: BorderRadius.circular(10),
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
@@ -564,8 +567,8 @@ class _RightEpisodePanelState extends State<_RightEpisodePanel> {
                                   ? FontWeight.w700
                                   : FontWeight.w500,
                               color: active
-                                  ? Colors.white
-                                  : Colors.white.withValues(alpha: 0.85),
+                                  ? palette.episodeSelectedFg
+                                  : palette.textPrimary,
                             ),
                           ),
                         ),
@@ -636,6 +639,7 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
 
   @override
   Widget build(BuildContext context) {
+    final DetailPalette palette = DetailPalette.of(context);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final TextDirection direction = Directionality.of(context);
@@ -646,18 +650,18 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
               children: <Widget>[
                 for (int i = 0; i < widget.seasons.length; i++) ...<Widget>[
                   if (i > 0) const SizedBox(width: 8),
-                  _seasonChip(i),
+                  _seasonChip(i, palette),
                 ],
               ],
             ),
           );
         }
-        return _buildCollapsible(context, constraints.maxWidth);
+        return _buildCollapsible(context, constraints.maxWidth, palette);
       },
     );
   }
 
-  Widget _seasonChip(int index) {
+  Widget _seasonChip(int index, DetailPalette palette) {
     final bool active = index == widget.selectedIndex;
     return InkWell(
       onTap: () => widget.onSelect(index),
@@ -668,24 +672,25 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
         alignment: Alignment.center,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
-          color: active ? Colors.white : Colors.white.withValues(alpha: 0.06),
+          color: active ? palette.chipSelectedBg : palette.surfaceMuted,
         ),
         child: Text(
           widget.seasons[index].title,
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-            color: active
-                ? AppTokens.immersiveAccentDeep
-                : Colors.white.withValues(alpha: 0.75),
+            color: active ? palette.chipSelectedFg : palette.textSecondary,
           ),
         ),
       ),
     );
   }
 
-  Widget _buildCollapsible(BuildContext context, double maxWidth) {
-    final AppColors colors = context.colors;
+  Widget _buildCollapsible(
+    BuildContext context,
+    double maxWidth,
+    DetailPalette palette,
+  ) {
     final int safeIndex = widget.selectedIndex.clamp(
       0,
       widget.seasons.length - 1,
@@ -699,11 +704,11 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
         _DownTo(
           target: _expanded ? _firstSeasonFocus : widget.downTarget,
           child: Material(
-            color: Colors.white.withValues(alpha: 0.05),
+            color: palette.surfaceMuted,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
               side: BorderSide(
-                color: Colors.white.withValues(alpha: 0.10),
+                color: palette.hairline,
                 width: 0.8,
               ),
             ),
@@ -717,15 +722,15 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
                     Icon(
                       Icons.layers_outlined,
                       size: 16,
-                      color: colors.accentText,
+                      color: palette.accentText,
                     ),
                     const SizedBox(width: 8),
-                    const Text(
+                    Text(
                       '系列多季',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: Colors.white,
+                        color: palette.textPrimary,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -735,7 +740,7 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: colors.accentSoft,
+                        color: palette.accentSoft,
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
@@ -743,7 +748,7 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: colors.accentText,
+                          color: palette.accentText,
                         ),
                       ),
                     ),
@@ -756,7 +761,7 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
                         textAlign: TextAlign.right,
                         style: TextStyle(
                           fontSize: 12.5,
-                          color: Colors.white.withValues(alpha: 0.72),
+                          color: palette.textSecondary,
                         ),
                       ),
                     ),
@@ -766,7 +771,7 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
                           ? Icons.keyboard_arrow_up_rounded
                           : Icons.keyboard_arrow_down_rounded,
                       size: 18,
-                      color: Colors.white.withValues(alpha: 0.72),
+                      color: palette.textSecondary,
                     ),
                   ],
                 ),
@@ -779,10 +784,10 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.03),
+              color: palette.surfaceMuted,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.08),
+                color: palette.hairline,
                 width: 0.8,
               ),
             ),
@@ -800,15 +805,13 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
                 final SeasonInfo item = widget.seasons[index];
                 final bool active = index == safeIndex;
                 return Material(
-                  color: active
-                      ? colors.accentSoft
-                      : Colors.white.withValues(alpha: 0.05),
+                  color: active ? palette.accentSoft : palette.surface,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
                     side: BorderSide(
                       color: active
-                          ? colors.accentSoftBorder
-                          : Colors.white.withValues(alpha: 0.08),
+                          ? palette.accentSoftBorder
+                          : palette.hairline,
                       width: 0.8,
                     ),
                   ),
@@ -837,7 +840,9 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
                               fontWeight: active
                                   ? FontWeight.w700
                                   : FontWeight.w600,
-                              color: active ? colors.accentText : Colors.white,
+                              color: active
+                                  ? palette.accentText
+                                  : palette.textPrimary,
                             ),
                           ),
                           const SizedBox(height: 4),
@@ -850,8 +855,8 @@ class _DesktopSeasonBarState extends State<_DesktopSeasonBar> {
                             style: TextStyle(
                               fontSize: 11,
                               color: active
-                                  ? colors.accentText.withValues(alpha: 0.85)
-                                  : Colors.white.withValues(alpha: 0.52),
+                                  ? palette.accentText.withValues(alpha: 0.85)
+                                  : palette.textTertiary,
                             ),
                           ),
                         ],

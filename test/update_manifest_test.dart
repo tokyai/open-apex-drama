@@ -90,6 +90,8 @@ void main() {
   group('UpdateManifest.isNewerVersion', () {
     test('逐段数字比较，段数不足补 0', () {
       expect(UpdateManifest.isNewerVersion('1.10.0', '1.9.9'), isTrue);
+      expect(UpdateManifest.isNewerVersion('1.10.0', '1.10.0'), isFalse);
+      expect(UpdateManifest.isNewerVersion('1.10.1', '1.10.0'), isTrue);
       expect(UpdateManifest.isNewerVersion('1.0.1', '1.0'), isTrue);
       expect(UpdateManifest.isNewerVersion('1.0', '1.0.0'), isFalse);
       expect(UpdateManifest.isNewerVersion('1.0.0', '1.0.0'), isFalse);

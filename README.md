@@ -310,6 +310,8 @@ PR 描述固定分三块，**可以附图片或 GIF 辅助说明**（界面改�
 <a href="https://github.com/Baiqibushitouxiang"><img src="https://github.com/Baiqibushitouxiang.png?size=64" width="48" height="48" alt="Baiqibushitouxiang" title="Baiqibushitouxiang"></a>
 <a href="https://github.com/ELDment"><img src="https://github.com/ELDment.png?size=64" width="48" height="48" alt="ELDment" title="ELDment"></a>
 <a href="https://github.com/tinkerbellqwq"><img src="https://github.com/tinkerbellqwq.png?size=64" width="48" height="48" alt="tinkerbellqwq" title="tinkerbellqwq"></a>
+<a href="https://github.com/Fs2qFtoS"><img src="https://github.com/Fs2qFtoS.png?size=64" width="48" height="48" alt="Fs2qFtoS" title="Fs2qFtoS"></a>
+<a href="https://github.com/cqc0101"><img src="https://github.com/cqc0101.png?size=64" width="48" height="48" alt="cqc0101" title="cqc0101"></a>
 <!-- contributors:end -->
 
 ---
