@@ -196,6 +196,31 @@ void main() {
         ),
         isTrue,
       );
+      expect(
+        UpdateIntegrity.isExpectedAssetName(
+          'ApexDrama-1.9.2_ios_unsigned.ipa',
+          version: version,
+          target: UpdateTarget.ios,
+        ),
+        isTrue,
+      );
+      // APK 不能冒充 iOS 包，反之亦然。
+      expect(
+        UpdateIntegrity.isExpectedAssetName(
+          'ApexDrama-v1.9.2-arm64-v8a.apk',
+          version: version,
+          target: UpdateTarget.ios,
+        ),
+        isFalse,
+      );
+      expect(
+        UpdateIntegrity.isExpectedAssetName(
+          'ApexDrama-1.9.2_ios_unsigned.ipa',
+          version: version,
+          target: UpdateTarget.android,
+        ),
+        isFalse,
+      );
     });
 
     test('平台不符、版本不符、可执行脚本、页面名都不认', () {

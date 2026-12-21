@@ -73,14 +73,21 @@ class UpdateManifest {
   /// Android 前缀带 `v`（`ApexDrama-v1.5.1-arm64-v8a.apk`），Windows
   /// 不带 `v`（`ApexDrama-1.5.1-windows-x64-setup.exe`），macOS 同样
   /// 不带 `v`（`ApexDrama-1.5.1-macos-universal.zip`），Linux 也是
-  /// （`ApexDrama-1.5.1-linux-x64.tar.gz`），与 release.yml 的产物命名一致。
+  /// （`ApexDrama-1.5.1-linux-x64.tar.gz`），iOS 是下划线连版本号的
+  /// 未签名 IPA（`ApexDrama-1.5.1_ios_unsigned.ipa`），与 release.yml 的
+  /// 产物命名一致。Android 的架构由 [androidAbi] 给出，默认 arm64。
   static String assetUrl({
     required String owner,
     required String repo,
     required String version,
     required UpdateTarget target,
+    String androidAbi = 'arm64-v8a',
   }) {
-    final String file = assetName(version: version, target: target);
+    final String file = assetName(
+      version: version,
+      target: target,
+      androidAbi: androidAbi,
+    );
     return 'https://github.com/$owner/$repo/releases/download/v$version/$file';
   }
 
@@ -89,12 +96,14 @@ class UpdateManifest {
   static String assetName({
     required String version,
     required UpdateTarget target,
+    String androidAbi = 'arm64-v8a',
   }) {
     return switch (target) {
       UpdateTarget.windows => 'ApexDrama-$version-windows-x64-setup.exe',
       UpdateTarget.macos => 'ApexDrama-$version-macos-universal.zip',
       UpdateTarget.linux => 'ApexDrama-$version-linux-x64.tar.gz',
-      UpdateTarget.android => 'ApexDrama-v$version-arm64-v8a.apk',
+      UpdateTarget.ios => 'ApexDrama-${version}_ios_unsigned.ipa',
+      UpdateTarget.android => 'ApexDrama-v$version-$androidAbi.apk',
     };
   }
 
@@ -159,24 +168,27 @@ class UpdateManifestEntry {
   }
 }
 
-/// 更新目标的四个平台。发布资产命名与 `updates.json` 的 `downloads` key
+/// 更新目标的五个平台。发布资产命名与 `updates.json` 的 `downloads` key
 /// 都按它分支；Android 是缺省值，保持与历史行为一致。
 enum UpdateTarget {
   android('android-arm64'),
   windows('windows-x64'),
   macos('macos-universal'),
-  linux('linux-x64');
+  linux('linux-x64'),
+  ios('ios');
 
   const UpdateTarget(this.manifestKey);
 
   /// `updates.json` 的 `downloads` 里该平台的 key。
   final String manifestKey;
 
-  /// 仅供旧版 GitHub 资产路径使用。移动端从独立的发布清单选包。
+  /// GitHub 资产路径需区分 iOS 和 Android，避免给 iOS 拼出 APK 地址。
+  /// 移动端的独立 OTA 清单不走此路径。
   static UpdateTarget current({
     required bool isWindows,
     required bool isMacos,
     required bool isLinux,
+    required bool isIos,
   }) {
     if (isWindows) {
       return UpdateTarget.windows;
@@ -186,6 +198,9 @@ enum UpdateTarget {
     }
     if (isLinux) {
       return UpdateTarget.linux;
+    }
+    if (isIos) {
+      return UpdateTarget.ios;
     }
     return UpdateTarget.android;
   }

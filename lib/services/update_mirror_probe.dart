@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_state/project_info.dart';
+import 'device_profile.dart';
 import 'update_manifest.dart';
 import 'update_mirrors.dart';
 import 'update_service.dart';
@@ -61,7 +62,10 @@ class UpdateMirrorProbe {
       if (!force && _isFresh(prefs)) {
         return;
       }
-      final String assetUrl = _assetUrl(version);
+      final String assetUrl = _assetUrl(
+        version,
+        androidAbiToken: await deviceAndroidAbiToken(),
+      );
       // 串行测速：并发会互相抢带宽，测出来的“最快”会随启动顺序波动，
       // 不能代表单独下载时的真实速度。
       final List<MirrorProbeResult> results = <MirrorProbeResult>[];
@@ -154,15 +158,17 @@ class UpdateMirrorProbe {
 
   /// 探针拿到的地址必须与实际下载同形，否则测到的首字节延迟和真实下载
   /// 不是一回事。资产命名统一由 [UpdateManifest.assetName] 决定。
-  static String _assetUrl(String version) {
+  static String _assetUrl(String version, {String? androidAbiToken}) {
     final UpdateTarget target = UpdateTarget.current(
       isWindows: Platform.isWindows,
       isMacos: Platform.isMacOS,
       isLinux: Platform.isLinux,
+      isIos: Platform.isIOS,
     );
     final String file = UpdateManifest.assetName(
       version: version,
       target: target,
+      androidAbi: androidAbiToken ?? 'arm64-v8a',
     );
     return 'https://github.com/$projectRepoOwner/$projectRepoName/'
         'releases/download/v$version/$file';

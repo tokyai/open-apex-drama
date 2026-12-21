@@ -135,6 +135,8 @@ class UpdateIntegrity {
         lower.contains('-linux') && lower.endsWith('.tar.gz'),
       UpdateTarget.macos =>
         lower.contains('-macos') && lower.endsWith('.zip'),
+      UpdateTarget.ios =>
+        lower.contains('_ios') && lower.endsWith('.ipa'),
     };
   }
 

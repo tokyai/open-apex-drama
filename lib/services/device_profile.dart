@@ -9,6 +9,64 @@ import 'package:flutter/services.dart';
 /// 三星 DeX 报 DESKTOP 不报 TELEVISION，手机接大屏不会误判。
 const MethodChannel _deviceChannel = MethodChannel('apexduanju/device');
 
+/// 设备支持的 ABI 列表（首个为首选 ABI）；非 Android 或通道不可用返回空。
+Future<List<String>> deviceSupportedAbis() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    return const <String>[];
+  }
+  try {
+    final Object? abis = await _deviceChannel.invokeMethod<Object>(
+      'supportedAbis',
+    );
+    if (abis is List) {
+      return abis.whereType<String>().toList();
+    }
+    return const <String>[];
+  } on MissingPluginException {
+    return const <String>[];
+  } on PlatformException {
+    return const <String>[];
+  }
+}
+
+/// 从设备 ABI 列表里挑更新包用的架构 token：64 位优先 `arm64-v8a`，
+/// 只有 32 位时选 `armeabi-v7a`；都没有（如 x86 模拟器、非 Android）
+/// 返回 null，由调用方走历史默认（arm64 包）。
+String? preferredAndroidAbiToken(List<String> supportedAbis) {
+  if (supportedAbis.contains('arm64-v8a')) {
+    return 'arm64-v8a';
+  }
+  if (supportedAbis.contains('armeabi-v7a')) {
+    return 'armeabi-v7a';
+  }
+  return null;
+}
+
+/// 便捷组合：查询设备 ABI 并直接给出更新包架构 token。
+Future<String?> deviceAndroidAbiToken() async =>
+    preferredAndroidAbiToken(await deviceSupportedAbis());
+
+/// 强制调起系统软键盘（电视端专用，issue #135）。
+///
+/// Flutter 的 `TextInput.show` 走隐式调起（SHOW_IMPLICIT），在安卓电视上
+/// 经常被系统压住不弹；原生侧用 `SHOW_FORCED` 对当前焦点视图强制显示，
+/// 这是原生电视应用的惯用调法。通道缺失（非安卓壳）返回 false。
+Future<bool> showTvSystemKeyboard() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    return false;
+  }
+  try {
+    final Object? shown = await _deviceChannel.invokeMethod<Object>(
+      'showKeyboard',
+    );
+    return shown == true;
+  } on MissingPluginException {
+    return false; // 老安装包没有这个方法时按没调起来处理。
+  } on PlatformException {
+    return false;
+  }
+}
+
 /// 当前是否安卓电视 / 盒子。桌面与 iOS 没有注册这个通道，一律 false。
 Future<bool> detectTvEnvironment() async {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {

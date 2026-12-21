@@ -84,6 +84,7 @@ void main() {
       );
       expect(entry?.downloadFor(target: UpdateTarget.android), isNull);
       expect(entry?.downloadFor(target: UpdateTarget.macos), isNull);
+      expect(entry?.downloadFor(target: UpdateTarget.ios), isNull);
     });
   });
 
@@ -135,24 +136,75 @@ void main() {
         'ApexDrama-1.5.1-linux-x64.tar.gz',
       );
     });
+
+    test('iOS 用未签名 IPA，下划线连版本号、不带 v 前缀', () {
+      expect(
+        urlFor(UpdateTarget.ios),
+        'https://github.com/o/r/releases/download/v1.5.1/'
+        'ApexDrama-1.5.1_ios_unsigned.ipa',
+      );
+    });
+
+    test('Android 指定 ABI 时拼对应架构的 APK', () {
+      expect(
+        UpdateManifest.assetUrl(
+          owner: 'o',
+          repo: 'r',
+          version: '1.5.1',
+          target: UpdateTarget.android,
+          androidAbi: 'armeabi-v7a',
+        ),
+        'https://github.com/o/r/releases/download/v1.5.1/'
+        'ApexDrama-v1.5.1-armeabi-v7a.apk',
+      );
+    });
   });
 
   group('UpdateTarget.current', () {
-    test('按平台取目标，非桌面回落 Android', () {
+    test('按平台取目标，非桌面、非移动回落 Android', () {
       expect(
-        UpdateTarget.current(isWindows: true, isMacos: false, isLinux: false),
+        UpdateTarget.current(
+          isWindows: true,
+          isMacos: false,
+          isLinux: false,
+          isIos: false,
+        ),
         UpdateTarget.windows,
       );
       expect(
-        UpdateTarget.current(isWindows: false, isMacos: true, isLinux: false),
+        UpdateTarget.current(
+          isWindows: false,
+          isMacos: true,
+          isLinux: false,
+          isIos: false,
+        ),
         UpdateTarget.macos,
       );
       expect(
-        UpdateTarget.current(isWindows: false, isMacos: false, isLinux: true),
+        UpdateTarget.current(
+          isWindows: false,
+          isMacos: false,
+          isLinux: true,
+          isIos: false,
+        ),
         UpdateTarget.linux,
       );
       expect(
-        UpdateTarget.current(isWindows: false, isMacos: false, isLinux: false),
+        UpdateTarget.current(
+          isWindows: false,
+          isMacos: false,
+          isLinux: false,
+          isIos: true,
+        ),
+        UpdateTarget.ios,
+      );
+      expect(
+        UpdateTarget.current(
+          isWindows: false,
+          isMacos: false,
+          isLinux: false,
+          isIos: false,
+        ),
         UpdateTarget.android,
       );
     });

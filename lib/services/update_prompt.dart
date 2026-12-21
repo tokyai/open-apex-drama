@@ -18,10 +18,13 @@ import 'update_service.dart';
 /// 检查更新并按需弹窗。设置页 / 「我的」页共用（带反馈提示），启动时
 /// 走 [silent]：失败、已是最新都静默，只有发现新版才弹窗。
 ///
-/// 移动端使用独立整包清单。桌面端弹窗提供两种更新方式：
+/// 移动端使用独立整包清单。GitHub Release 弹窗按平台提供以下方式：
 /// - 直连下载：应用内经国内中转链下载并通过完整性校验（见
 ///   [UpdateDownloader] / [UpdateInApp]），拿不到可信的包时回退网页下载；
 /// - 网页下载：打开浏览器到下载页（原行为）。
+/// - iOS 侧载直装：探测到 SideStore / AltStore 已安装时把 IPA 直链
+///   递给它（`<scheme>://install?url=…`），由工具下载、签名、安装；
+///   未安装或地址不是 IPA 直链时不展示该按钮。
 class UpdatePrompt {
   const UpdatePrompt._();
 
@@ -102,7 +105,20 @@ class UpdatePrompt {
     // 打开（资源管理器定位），而替换正在运行的 .app 需要先杀掉自己再起辅助
     // 进程——分发场景下不划算。macOS 直接给网页下载，用户自己拖进「应用
     // 程序」。同时这也绕开了 open_filex 没有 macOS 实现的问题。
-    final bool inAppDownload = !Platform.isMacOS;
+    // iOS 同理不给「直连下载」（应用内下载完也装不上）：包是未签名 IPA，
+    // 只能用 AltStore / SideStore 等工具侧载。检测到工具已安装时改递
+    // 直装 scheme，由工具自己下载、签名、安装；没装则只给网页下载。
+    final bool inAppDownload = !Platform.isMacOS && !Platform.isIOS;
+    final String? sideloadScheme = Platform.isIOS
+        ? await _detectSideloadScheme()
+        : null;
+    final String? sideloadUrl = buildSideloadInstallUrl(
+      scheme: sideloadScheme,
+      downloadUrl: update.downloadUrl,
+    );
+    if (!context.mounted) {
+      return false;
+    }
     // 正文里的下载徽章、链接与图片在弹窗里是噪音（弹窗自带下载按钮），
     // 统一整理成纯文字；整段被摘空时用兜底文案。
     final String notes = UpdateNotes.sanitize(update.notes);
@@ -141,6 +157,23 @@ class UpdatePrompt {
                 UpdateInApp.start(context, update!, snack);
               },
               child: const Text('直连下载'),
+            ),
+          if (sideloadUrl != null)
+            FilledButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                _openSideloadInstall(
+                  context,
+                  sideloadUrl,
+                  update!.downloadUrl,
+                  snack,
+                );
+              },
+              child: Text(
+                sideloadScheme == 'sidestore'
+                    ? '用 SideStore 安装'
+                    : '用 AltStore 安装',
+              ),
             ),
         ],
       ),
@@ -275,5 +308,101 @@ class UpdatePrompt {
     if (!context.mounted) return;
     final result = await OpenFilex.open(apk.path);
     if (context.mounted && result.type != ResultType.done) snack('无法打开系统安装器');
+  }
+
+  /// 探测 iOS 上已安装的侧载工具（SideStore 优先，其次 AltStore）。
+  /// 探测需 Info.plist 的 `LSApplicationQueriesSchemes` 声明这两个
+  /// scheme（见 ios/Runner/Info.plist），未声明时 `canLaunchUrl` 恒假。
+  /// 探测异常（无通道的测试环境等）按未安装处理，不阻断弹窗。
+  static Future<String?> _detectSideloadScheme() async {
+    bool sideStoreInstalled = false;
+    bool altStoreInstalled = false;
+    try {
+      sideStoreInstalled = await canLaunchUrl(Uri.parse('sidestore://'));
+    } on Object {
+      sideStoreInstalled = false;
+    }
+    try {
+      altStoreInstalled = await canLaunchUrl(Uri.parse('altstore://'));
+    } on Object {
+      altStoreInstalled = false;
+    }
+    return pickSideloadScheme(
+      sideStoreInstalled: sideStoreInstalled,
+      altStoreInstalled: altStoreInstalled,
+    );
+  }
+
+  /// 两个工具都装了时优先 SideStore：设备端运行，不需要电脑常驻
+  /// AltServer；其次 AltStore；都没装返回 null。
+  static String? pickSideloadScheme({
+    required bool sideStoreInstalled,
+    required bool altStoreInstalled,
+  }) {
+    if (sideStoreInstalled) {
+      return 'sidestore';
+    }
+    if (altStoreInstalled) {
+      return 'altstore';
+    }
+    return null;
+  }
+
+  /// 仅测试用：暴露 [pickSideloadScheme]（探测走平台通道，宿主机测不到）。
+  @visibleForTesting
+  static String? pickSideloadSchemeForTest({
+    required bool sideStoreInstalled,
+    required bool altStoreInstalled,
+  }) => pickSideloadScheme(
+    sideStoreInstalled: sideStoreInstalled,
+    altStoreInstalled: altStoreInstalled,
+  );
+
+  /// 拼侧载工具的直装链接 `<scheme>://install?url=<IPA 直链>`。
+  /// scheme 为空（未探测到工具）或下载地址不是 IPA 直链（如回落到
+  /// Release 页面）时返回 null，由调用方隐藏直装按钮。
+  static String? buildSideloadInstallUrl({
+    required String? scheme,
+    required String downloadUrl,
+  }) {
+    if (scheme == null || scheme.isEmpty) {
+      return null;
+    }
+    final Uri? uri = Uri.tryParse(downloadUrl);
+    if (uri == null || !uri.path.toLowerCase().endsWith('.ipa')) {
+      return null;
+    }
+    return '$scheme://install?url=${Uri.encodeComponent(downloadUrl)}';
+  }
+
+  /// 仅测试用：暴露 [buildSideloadInstallUrl]。
+  @visibleForTesting
+  static String? buildSideloadInstallUrlForTest({
+    required String? scheme,
+    required String downloadUrl,
+  }) => buildSideloadInstallUrl(scheme: scheme, downloadUrl: downloadUrl);
+
+  /// 唤起侧载工具直装：工具自己下载 IPA 并用用户 Apple ID 签名安装，
+  /// 本应用拿不到安装结果。唤起失败回退网页下载。
+  static Future<void> _openSideloadInstall(
+    BuildContext context,
+    String installUrl,
+    String downloadUrl,
+    void Function(String message) snack,
+  ) async {
+    bool opened = false;
+    try {
+      opened = await launchUrl(
+        Uri.parse(installUrl),
+        mode: LaunchMode.externalApplication,
+      );
+    } on Object {
+      opened = false;
+    }
+    if (!context.mounted || opened) {
+      return;
+    }
+    snack('打开侧载工具失败，已为你打开网页下载');
+    UpdateInApp.openWeb(downloadUrl);
   }
 }

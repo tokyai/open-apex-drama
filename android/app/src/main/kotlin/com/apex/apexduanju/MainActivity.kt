@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -49,6 +50,8 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "isTv" -> result.success(isTvEnvironment())
+                    "showKeyboard" -> result.success(showKeyboard())
+                    "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
                     else -> result.notImplemented()
                 }
             }
@@ -73,6 +76,18 @@ class MainActivity : FlutterActivity() {
         packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
             (getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)
                 ?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+
+    /**
+     * 强制调起系统软键盘（电视端，issue #135）：电视上输入框只聚焦不弹键盘，
+     * 必须对当前焦点视图用 SHOW_FORCED 强行显示。返回是否成功显示。
+     * 注意：必须在主线程调用，MethodChannel 回调本来就在主线程。
+     */
+    private fun showKeyboard(): Boolean {
+        val view = currentFocus ?: window?.decorView?.rootView ?: return false
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
+            as? InputMethodManager ?: return false
+        return imm.showSoftInput(view, InputMethodManager.SHOW_FORCED)
+    }
 
     /** Android 8.0 以下无按应用授权，一律视为已授权。 */
     private fun canRequestPackageInstalls(): Boolean =

@@ -106,6 +106,7 @@ class UpdateInApp {
         isWindows: Platform.isWindows,
         isMacos: Platform.isMacOS,
         isLinux: Platform.isLinux,
+        isIos: Platform.isIOS,
       ),
     );
     if (!openable) {

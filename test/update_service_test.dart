@@ -219,6 +219,7 @@ void main() {
           isWindows: Platform.isWindows,
           isMacos: Platform.isMacOS,
           isLinux: Platform.isLinux,
+          isIos: Platform.isIOS,
         ),
       ),
     );
@@ -790,6 +791,107 @@ void main() {
         asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
       ]);
       expect(url, releasePage);
+    });
+  });
+
+  group('iOS 资产筛选', () {
+    const String releasePage =
+        'https://github.com/Sxuan-Coder/open-apex-drama/releases/latest';
+
+    Map<String, String> asset(String name) => <String, String>{
+      'name': name,
+      'browser_download_url': 'https://example.com/$name',
+    };
+
+    test('优先挑名称含 ios 的 ipa', () {
+      final String url = UpdateService.pickIosAssetUrlForTest(<dynamic>[
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+        asset('ApexDrama-1.6.1-macos-universal.zip'),
+        asset('ApexDrama-1.6.1_ios_unsigned.ipa'),
+      ]);
+      expect(url, 'https://example.com/ApexDrama-1.6.1_ios_unsigned.ipa');
+    });
+
+    test('只有 APK 时回退 release 页面，不能把 APK 给 iOS', () {
+      final String url = UpdateService.pickIosAssetUrlForTest(<dynamic>[
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+        asset('ApexDrama-1.6.1-windows-x64-setup.exe'),
+      ]);
+      expect(url, releasePage);
+    });
+  });
+
+  group('Windows 资产筛选', () {
+    Map<String, String> asset(String name) => <String, String>{
+      'name': name,
+      'browser_download_url': 'https://example.com/$name',
+    };
+
+    test('zip 在前也优先挑 setup.exe 安装器', () {
+      final String url = UpdateService.pickWindowsAssetUrlForTest(<dynamic>[
+        asset('ApexDrama-1.6.1-windows-x64.zip'),
+        asset('ApexDrama-1.6.1-windows-x64-setup.exe'),
+      ]);
+      expect(
+        url,
+        'https://example.com/ApexDrama-1.6.1-windows-x64-setup.exe',
+      );
+    });
+
+    test('没有安装器时回退 windows-x64 便携 zip', () {
+      final String url = UpdateService.pickWindowsAssetUrlForTest(<dynamic>[
+        asset('ApexDrama-1.6.1-windows-x64.zip'),
+        asset('ApexDrama-1.6.1-macos-universal.zip'),
+      ]);
+      expect(url, 'https://example.com/ApexDrama-1.6.1-windows-x64.zip');
+    });
+  });
+
+  group('Android 资产筛选与 ABI', () {
+    const String releasePage =
+        'https://github.com/Sxuan-Coder/open-apex-drama/releases/latest';
+
+    Map<String, String> asset(String name) => <String, String>{
+      'name': name,
+      'browser_download_url': 'https://example.com/$name',
+    };
+
+    test('arm64 设备优先 arm64 包', () {
+      final String url = UpdateService.pickAndroidApkUrlForTest(<dynamic>[
+        asset('ApexDrama-v1.6.1-armeabi-v7a.apk'),
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+      ], abiToken: 'arm64-v8a');
+      expect(url, 'https://example.com/ApexDrama-v1.6.1-arm64-v8a.apk');
+    });
+
+    test('arm64 设备没有 arm64 包时回退 armeabi 包（可兼容运行）', () {
+      final String url = UpdateService.pickAndroidApkUrlForTest(<dynamic>[
+        asset('ApexDrama-v1.6.1-armeabi-v7a.apk'),
+      ], abiToken: 'arm64-v8a');
+      expect(url, 'https://example.com/ApexDrama-v1.6.1-armeabi-v7a.apk');
+    });
+
+    test('armeabi 设备优先 armeabi 包', () {
+      final String url = UpdateService.pickAndroidApkUrlForTest(<dynamic>[
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+        asset('ApexDrama-v1.6.1-armeabi-v7a.apk'),
+      ], abiToken: 'armeabi-v7a');
+      expect(url, 'https://example.com/ApexDrama-v1.6.1-armeabi-v7a.apk');
+    });
+
+    test('armeabi 设备只有 arm64 包时回退 release 页面，绝不给装不上的包', () {
+      final String url = UpdateService.pickAndroidApkUrlForTest(<dynamic>[
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+      ], abiToken: 'armeabi-v7a');
+      expect(url, releasePage);
+    });
+
+    test('ABI 未知时保持旧行为：优先 arm64', () {
+      final String url = UpdateService.pickAndroidApkUrlForTest(<dynamic>[
+        asset('ApexDrama-v1.6.1-armeabi-v7a.apk'),
+        asset('ApexDrama-v1.6.1-arm64-v8a.apk'),
+      ]);
+      expect(url, 'https://example.com/ApexDrama-v1.6.1-arm64-v8a.apk');
     });
   });
 }

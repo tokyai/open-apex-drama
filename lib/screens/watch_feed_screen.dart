@@ -357,6 +357,11 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen>
   /// paused，播放器不受影响，声音会一直响到进程被杀。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // macOS 桌面允许切到后台或失去焦点后继续播放/听剧，不因窗口失焦或隐藏
+    // 主动暂停。
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      return;
+    }
     // 只有真正回到前台才允许出声：inactive（来电 / 系统弹窗 / 通知栏）与
     // paused / hidden 都算离开前台，开流回包时不能再自己 play。
     if (state != AppLifecycleState.resumed) {
@@ -781,8 +786,15 @@ class _WatchFeedScreenState extends ConsumerState<WatchFeedScreen>
 
   Future<bool> _openMedia(_FeedMedia media) async {
     try {
-      // 页面已先挂上 Video/Surface，再 open。
-      await WidgetsBinding.instance.endOfFrame;
+      // 页面已先挂上 Video/Surface，再 open；macOS 窗口在后台无 VSync 时不死等。
+      if (defaultTargetPlatform == TargetPlatform.macOS) {
+        await WidgetsBinding.instance.endOfFrame.timeout(
+          const Duration(milliseconds: 100),
+          onTimeout: () {},
+        );
+      } else {
+        await WidgetsBinding.instance.endOfFrame;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 250));
       // 这 250ms 里用户很可能已经翻页了，作废就别再开流。
       if (media.cancelled || !_isAttached(media)) return false;

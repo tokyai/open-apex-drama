@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app_state/search_history.dart';
+import '../app_state/tv_prefs.dart';
 import '../data/mappers.dart';
 import '../data/remote/openhongguo_service.dart';
 import '../data/repository/repositories.dart';
@@ -15,6 +17,7 @@ import '../multi_source/source_browser.dart';
 import '../multi_source/source_manager.dart';
 import '../multi_source/source_preferences.dart';
 import '../providers/data_providers.dart';
+import '../services/device_profile.dart';
 import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
 import '../widgets/app_icon_button.dart';
@@ -24,6 +27,7 @@ import '../widgets/empty_state.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/section_header.dart';
 import '../widgets/soft_chip.dart';
+import '../widgets/tv_search_keyboard.dart';
 import 'drama_detail_screen.dart';
 
 /// 搜索页入口：压栈全屏搜索页。
@@ -58,6 +62,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
   final _shelf = SourceShelf();
   late DramaSource _source = activeSource(widget.source);
 
+  /// 联想词条目的焦点节点（按行号缓存，首行带 debugLabel 供测试断言）：
+  /// 电视键盘的「搜索」键把焦点移交到这里，不直接提交第一位候选。
+  final Map<int, FocusNode> _suggestFocusNodes = <int, FocusNode>{};
+
   /// 上一次输入法是否弹起。
   ///
   /// 遥控器/键盘场景下，输入法收起后输入框仍持有焦点，方向键会被它吃掉，
@@ -89,7 +97,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
   void dispose() {
     sourceOptions.removeListener(_refreshSources);
     WidgetsBinding.instance.removeObserver(this);
+    _focusNode.removeListener(_onSearchFocusChange);
     _debounce?.cancel();
+    for (final FocusNode node in _suggestFocusNodes.values) {
+      node.dispose();
+    }
     _focusNode.dispose();
     _controller.dispose();
     super.dispose();
@@ -100,6 +112,42 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
     super.initState();
     sourceOptions.addListener(_refreshSources);
     WidgetsBinding.instance.addObserver(this);
+    _focusNode.addListener(_onSearchFocusChange);
+  }
+
+  /// 电视遥控模式下，搜索框一拿到焦点就强制调起系统输入法（issue #135）：
+  /// 电视上光聚焦不弹键盘，Flutter 的隐式调起也经常不弹，必须走原生
+  /// SHOW_FORCED。已经弹着时不再重复调起；调起失败（insets 一直为 0）
+  /// 时 didChangeMetrics 不会误判成「已收起」，焦点也不会被扔掉。
+  void _onSearchFocusChange() {
+    if (!tvControlModeNotifier.value || !_focusNode.hasFocus || _imeVisible) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _focusNode.hasFocus) {
+        unawaited(showTvSystemKeyboard());
+      }
+    });
+  }
+
+  /// 输入框已聚焦（autofocus 或方向键移入）时按遥控器「确定」键再调起：
+  /// 此时焦点没变、Tap 不会重发，确定键事件冒泡到输入框外层这里接住。
+  /// 输入法已经弹着时放行，交给输入法窗口自己处理按键。
+  KeyEventResult _handleTvConfirmKey(FocusNode node, KeyEvent event) {
+    if (!tvControlModeNotifier.value || _imeVisible) {
+      return KeyEventResult.ignored;
+    }
+    if (event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    final LogicalKeyboardKey key = event.logicalKey;
+    if (key != LogicalKeyboardKey.select &&
+        key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    unawaited(showTvSystemKeyboard());
+    return KeyEventResult.handled;
   }
 
   // 管理页保存后重新核对选中项，已加载的其他分栏继续保留。
@@ -240,7 +288,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
   void _clear() {
     _shelf.clear();
     _debounce?.cancel();
-    _focusNode.requestFocus();
+    // 只有使用系统输入法时才把焦点还给文本框，不能抢走电视全拼键盘的焦点。
+    if (_focusNode.context?.mounted == true) {
+      _focusNode.requestFocus();
+    }
     setState(() {
       _controller.clear();
       _draft = '';
@@ -272,41 +323,54 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
   @override
   Widget build(BuildContext context) {
     final double horizontal = horizontalFormPadding(context, maxWidth: 920);
-    final double contentWidth = pageContentWidth(context);
-
     final bool multiSource = ref.watch(dataModeProvider) == DataMode.sdk;
+    final bool extendedSource = multiSource && _source != DramaSource.hongguo;
+    // 全拼键盘依赖红果联想。扩展片源保留系统输入框，不把输入内容发给其他片源。
+    final bool tvKeyboard = tvControlModeNotifier.value && !extendedSource;
+    final double sliverHorizontal = tvKeyboard ? 0 : horizontal;
+    final double contentWidth = tvKeyboard
+        ? MediaQuery.sizeOf(context).width - horizontal * 2 - 420 - 24
+        : pageContentWidth(context);
+
     final List<Widget> bodySlivers;
-    if (multiSource && _source != DramaSource.hongguo) {
+    if (extendedSource) {
       bodySlivers = _sourceSlivers(horizontal);
     } else if (_showResults) {
-      bodySlivers = _resultSlivers(horizontal, contentWidth);
+      bodySlivers = _resultSlivers(sliverHorizontal, contentWidth);
     } else if (_showSuggestions) {
-      bodySlivers = _suggestSlivers(horizontal);
+      bodySlivers = _suggestSlivers(sliverHorizontal);
     } else {
-      bodySlivers = _homeSlivers(horizontal);
+      bodySlivers = _homeSlivers(sliverHorizontal);
     }
 
+    final Widget? sourceTabs = multiSource
+        ? SourceTabs(
+            selected: _source,
+            onChanged: _selectSource,
+            repo: ref.watch(sourceRepositoryProvider),
+          )
+        : null;
+    final Widget content;
+    if (tvKeyboard) {
+      // 片源栏按整屏宽度计算边距，放在左右分栏外，避免右栏被挤满。
+      content = Column(
+        children: <Widget>[
+          if (sourceTabs != null) sourceTabs,
+          Expanded(child: _buildTvLayout(context, horizontal, bodySlivers)),
+        ],
+      );
+    } else {
+      content = CustomScrollView(
+        slivers: <Widget>[
+          SliverToBoxAdapter(child: _buildTopBar(context, horizontal)),
+          if (sourceTabs != null) SliverToBoxAdapter(child: sourceTabs),
+          ...bodySlivers,
+          const SliverToBoxAdapter(child: SizedBox(height: 26)),
+        ],
+      );
+    }
     return Scaffold(
-      body: AmbientGlow(
-        child: SafeArea(
-          bottom: false,
-          child: CustomScrollView(
-            slivers: <Widget>[
-              SliverToBoxAdapter(child: _buildTopBar(context, horizontal)),
-              if (multiSource)
-                SliverToBoxAdapter(
-                  child: SourceTabs(
-                    selected: _source,
-                    onChanged: _selectSource,
-                    repo: ref.watch(sourceRepositoryProvider),
-                  ),
-                ),
-              ...bodySlivers,
-              const SliverToBoxAdapter(child: SizedBox(height: 26)),
-            ],
-          ),
-        ),
-      ),
+      body: AmbientGlow(child: SafeArea(bottom: false, child: content)),
     );
   }
 
@@ -322,6 +386,114 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
         onOpen: (drama) => openDramaDetail(context, drama),
       ),
     ];
+  }
+
+  // ---------------------------------------------------------- 电视遥控布局。
+
+  void _tvAppend(String ch) {
+    final String text = _controller.text + ch;
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    _onChanged(text);
+  }
+
+  void _tvDelete() {
+    final String text = _controller.text;
+    if (text.isEmpty) {
+      return;
+    }
+    final List<int> runes = text.runes.toList()..removeLast();
+    final String next = String.fromCharCodes(runes);
+    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    _onChanged(next);
+  }
+
+  /// 键盘上的「搜索」键：只把焦点移交到右侧第一条候选词，不直接搜索。
+  ///
+  /// 拼音串不能喂搜索接口，而联想第一位常是一部具体剧名（如拼 zongcai
+  /// 时第一位是某部总裁剧全名），直接提交会搜偏；由用户按确定选中
+  /// 哪条候选词再搜。联想还没落地时不做事，等防抖出结果。
+  void _tvFocusFirstCandidate() {
+    if (_showResults) {
+      return;
+    }
+    final String query = _draft.trim();
+    if (query.isEmpty || query != _suggestQuery) {
+      return;
+    }
+    final List<String>? candidates =
+        ref.read(suggestProvider(query)).asData?.value;
+    if (candidates == null || candidates.isEmpty) {
+      return;
+    }
+    _suggestFocusNodes[0]?.requestFocus();
+  }
+
+  Widget _buildTvLayout(
+    BuildContext context,
+    double horizontal,
+    List<Widget> bodySlivers,
+  ) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(horizontal, 10, horizontal, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(
+            width: 420,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    AppIconButton(
+                      icon: Icons.arrow_back_ios_new_rounded,
+                      tooltip: '返回',
+                      onPressed: () =>
+                          Navigator.of(context).maybePop(),
+                      size: 38,
+                      iconSize: 20,
+                      plain: true,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '搜索',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                TvSearchKeyboard(
+                  query: _draft,
+                  onAppend: _tvAppend,
+                  onDelete: _tvDelete,
+                  onClear: _clear,
+                  onSearch: _tvFocusFirstCandidate,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 24),
+          Expanded(
+            child: CustomScrollView(
+              slivers: <Widget>[
+                ...bodySlivers,
+                const SliverToBoxAdapter(child: SizedBox(height: 26)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildTopBar(BuildContext context, double horizontal) {
@@ -347,10 +519,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
                 borderRadius: BorderRadius.circular(21),
                 border: Border.all(color: colors.hairline, width: 0.8),
               ),
-              child: TextField(
+              // 外层 Focus 只接确定键冒泡（电视调起输入法），自己不请求焦点。
+              child: Focus(
+                canRequestFocus: false,
+                onKeyEvent: _handleTvConfirmKey,
+                child: TextField(
                 controller: _controller,
                 focusNode: _focusNode,
                 autofocus: true,
+                onTap: () {
+                  if (tvControlModeNotifier.value) {
+                    unawaited(showTvSystemKeyboard());
+                  }
+                },
                 textInputAction: TextInputAction.search,
                 cursorColor: colors.brand,
                 style: TextStyle(
@@ -387,6 +568,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
                 ),
                 onSubmitted: _submit,
                 onChanged: _onChanged,
+                ),
               ),
             ),
           ),
@@ -620,6 +802,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
                   final String word = words[index];
                   return _SuggestRow(
                     word: word,
+                    focusNode: _suggestFocusNodes.putIfAbsent(
+                      index,
+                      () => FocusNode(
+                        debugLabel: index == 0
+                            ? 'search.suggest.first'
+                            : 'search.suggest.$index',
+                      ),
+                    ),
                     onTap: () => _submit(word),
                   );
                 },
@@ -909,10 +1099,13 @@ class _HotRow extends StatelessWidget {
 
 /// 联想词条目：点击即提交搜索。
 class _SuggestRow extends StatelessWidget {
-  const _SuggestRow({required this.word, required this.onTap});
+  const _SuggestRow({required this.word, required this.onTap, this.focusNode});
 
   final String word;
   final VoidCallback onTap;
+
+  /// 遥控焦点节点：电视键盘「搜索」键把焦点移交到首行用。
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -922,6 +1115,7 @@ class _SuggestRow extends StatelessWidget {
       label: '搜索$word',
       child: InkWell(
         onTap: onTap,
+        focusNode: focusNode,
         borderRadius: BorderRadius.circular(10),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),

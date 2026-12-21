@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'device_profile.dart';
 import 'mobile_release.dart';
 import 'update_integrity.dart';
 import 'update_manifest.dart';
@@ -110,6 +111,10 @@ class UpdateService {
     /// 测试注入用；默认按 dart:io 的当前平台判定。测试进程恒为宿主机
     /// 平台，只有靠它才能覆盖 Linux / macOS 的资产筛选。
     @visibleForTesting UpdateTarget? targetOverride,
+
+    /// 测试注入用；Android 按设备 ABI 选包的架构 token。默认查设备
+    /// 通道，查不到（非 Android、无通道）走 arm64 历史行为。
+    @visibleForTesting String? androidAbiTokenOverride,
   }) async {
     if (!isSupported) {
       return null;
@@ -119,6 +124,17 @@ class UpdateService {
       return _checkMobile(currentVersion);
     }
     final UpdateTarget target = targetOverride ?? _currentTarget();
+    // Android 按设备 ABI 选包：取一次后透传三条路径。探测失败（无
+    // binding 的纯单测、老安装包无此通道等）只回落 arm64 默认行为，
+    // 绝不能拖垮更新检查本身。
+    String? androidAbiToken = androidAbiTokenOverride;
+    if (androidAbiToken == null && target == UpdateTarget.android) {
+      try {
+        androidAbiToken = await deviceAndroidAbiToken();
+      } on Object {
+        androidAbiToken = null;
+      }
+    }
     if (useCache) {
       final UpdateInfo? cached = await _readCache(currentVersion, channel);
       if (cached != null) {
@@ -146,8 +162,15 @@ class UpdateService {
               primaryUrl,
               channel,
               target,
+              androidAbiToken: androidAbiToken,
             )
-          : await _checkViaApi(currentVersion, primaryUrl, channel, target);
+          : await _checkViaApi(
+              currentVersion,
+              primaryUrl,
+              channel,
+              target,
+              androidAbiToken: androidAbiToken,
+            );
       return info;
     } catch (error) {
       // 官方 API / 预发布列表失败：统一回落国内镜像清单。
@@ -158,6 +181,7 @@ class UpdateService {
         channel: channel,
         target: target,
         manifestUrls: manifestUrls,
+        androidAbiToken: androidAbiToken,
       );
       if (reached) {
         return info;
@@ -209,6 +233,7 @@ class UpdateService {
       isWindows: Platform.isWindows,
       isMacos: Platform.isMacOS,
       isLinux: Platform.isLinux,
+      isIos: Platform.isIOS,
     );
   }
 
@@ -217,8 +242,9 @@ class UpdateService {
     String currentVersion,
     String apiUrl,
     UpdateChannel channel,
-    UpdateTarget target,
-  ) async {
+    UpdateTarget target, {
+    String? androidAbiToken,
+  }) async {
     final HttpClient client = HttpClient()..connectionTimeout = _apiTimeout;
     try {
       final HttpClientRequest request = await client
@@ -257,7 +283,7 @@ class UpdateService {
           UpdateManifest.isNewerVersion(latest, currentVersion);
       final List<dynamic>? assets = json['assets'] as List<dynamic>?;
       final String url = _trustedUrl(
-        _pickApkUrl(assets, target),
+        _pickApkUrl(assets, target, androidAbiToken: androidAbiToken),
         version: latest,
         fallback: _releasePageUrl(),
       );
@@ -286,8 +312,9 @@ class UpdateService {
     String currentVersion,
     String apiUrl,
     UpdateChannel channel,
-    UpdateTarget target,
-  ) async {
+    UpdateTarget target, {
+    String? androidAbiToken,
+  }) async {
     final HttpClient client = HttpClient()..connectionTimeout = _apiTimeout;
     try {
       final HttpClientRequest request = await client
@@ -346,7 +373,11 @@ class UpdateService {
         currentVersion,
       );
       final List<dynamic>? assets = best['assets'] as List<dynamic>?;
-      final String picked = _pickApkUrl(assets, target);
+      final String picked = _pickApkUrl(
+        assets,
+        target,
+        androidAbiToken: androidAbiToken,
+      );
       final String tagPage =
           'https://github.com/$_owner/$_repo/releases/tag/v$bestVersion';
       // 资产没匹配上时 _pickApkUrl 回退 /releases/latest——latest 页
@@ -381,6 +412,7 @@ class UpdateService {
     required UpdateChannel channel,
     required UpdateTarget target,
     List<String>? manifestUrls,
+    String? androidAbiToken,
   }) async {
     final Map<String, dynamic>? json = await _fetchManifest(manifestUrls);
     if (json == null) {
@@ -401,12 +433,22 @@ class UpdateService {
       repo: _repo,
       version: entry.version,
       target: target,
+      androidAbi: androidAbiToken ?? 'arm64-v8a',
     );
+    // 清单显式 `downloads.android-arm64` 只对 arm64 设备成立；32 位
+    // 设备跳过它，用按 ABI 拼出的 armeabi 地址。
+    final bool arm64ExplicitMismatch =
+        target == UpdateTarget.android &&
+        androidAbiToken == 'armeabi-v7a';
     final UpdateInfo info = UpdateInfo(
       version: entry.version,
       notes: entry.notes,
-      downloadUrl:
-          _trustedUrl(entry.downloadFor(target: target) ?? built, version: entry.version, fallback: built),
+      downloadUrl: _trustedUrl(
+        (arm64ExplicitMismatch ? null : entry.downloadFor(target: target)) ??
+            built,
+        version: entry.version,
+        fallback: built,
+      ),
       publishedAt: entry.publishedAt,
     );
     await _writeCache(info, newer: newer, channel: channel);
@@ -645,12 +687,18 @@ class UpdateService {
   }
 
   /// 从 release assets 里挑当前平台的下载资产（按 [target] 分支）：
-  /// - Windows：`.zip` / `.msix` / `.exe`，名称含 `windows-x64` 优先；
+  /// - Windows：名称含 `windows-x64` 的安装器 exe 优先，其次同名 zip/msix；
   /// - macOS：`.zip`，名称含 `macos` 优先；
   /// - Linux：`.tar.gz`，名称含 `linux-x64` 优先；
-  /// - Android / 其他：`.apk`，arm64-v8a 优先（原有逻辑不变）；
+  /// - iOS：`.ipa`，名称含 `ios` 优先；
+  /// - Android：`.apk`，按设备 ABI（[androidAbiToken]）选架构，未知时
+  ///   保持 arm64-v8a 优先的旧行为；
   /// 都没有则回退 release 页面（浏览器里手动选择）。
-  static String _pickApkUrl(List<dynamic>? assets, UpdateTarget target) {
+  static String _pickApkUrl(
+    List<dynamic>? assets,
+    UpdateTarget target, {
+    String? androidAbiToken,
+  }) {
     if (assets == null || assets.isEmpty) {
       return _releasePageUrl();
     }
@@ -658,7 +706,9 @@ class UpdateService {
       UpdateTarget.windows => _pickWindowsAssetUrl(assets),
       UpdateTarget.macos => _pickMacosAssetUrl(assets),
       UpdateTarget.linux => _pickLinuxAssetUrl(assets),
-      UpdateTarget.android => _pickAndroidApkUrl(assets),
+      UpdateTarget.ios => _pickIosAssetUrl(assets),
+      UpdateTarget.android =>
+        _pickAndroidApkUrl(assets, abiToken: androidAbiToken),
     };
   }
 
@@ -719,10 +769,42 @@ class UpdateService {
   static String pickMacosAssetUrlForTest(List<dynamic> assets) =>
       _pickMacosAssetUrl(assets);
 
-  /// Windows 资产筛选：优先名称含 `windows-x64` 的 zip/msix/exe（发布
-  /// 命名约定如 `ApexDrama-1.1.0-windows-x64.zip`），其次任意匹配
-  /// 扩展名的资产，都没有则回退 release 页面。
+  /// iOS 资产筛选：只认名称含 `ios` 的 ipa（发布命名约定
+  /// `ApexDrama-<版本>_ios_unsigned.ipa`），找不到就回退 release 页面。
+  ///
+  /// 与 macOS 同理不能宽松匹配：落到 Android 分支会把 APK 给 iOS
+  /// 用户，下载下来无法安装。
+  ///
+  /// 不进应用内自动安装：包是未签名 IPA，须由 SideStore / AltStore
+  /// 等工具签名安装（见 [UpdatePrompt] 的直装按钮）。
+  static String _pickIosAssetUrl(List<dynamic> assets) {
+    for (final dynamic asset in assets) {
+      final Map<String, dynamic> a = asset as Map<String, dynamic>;
+      final String name = (a['name'] as String?) ?? '';
+      final String url = (a['browser_download_url'] as String?) ?? '';
+      if (url.isEmpty || !name.endsWith('.ipa')) {
+        continue;
+      }
+      if (name.toLowerCase().contains('ios')) {
+        return url;
+      }
+    }
+    return _releasePageUrl();
+  }
+
+  /// 仅测试用：暴露 [iOS 资产筛选][_pickIosAssetUrl]，理由同 macOS。
+  @visibleForTesting
+  static String pickIosAssetUrlForTest(List<dynamic> assets) =>
+      _pickIosAssetUrl(assets);
+
+  /// Windows 资产筛选：名称含 `windows-x64` 的安装器 exe 优先（下载完
+  /// 直接运行安装），其次同名的 zip/msix 便携包，再其次任意匹配扩展名
+  /// 的资产，都没有则回退 release 页面。
+  ///
+  /// 不能只「第一个 windows-x64 就返回」：Release 同时有便携 zip，
+  /// 列表顺序一变就会下成 zip，还得手动解压找安装器。
   static String _pickWindowsAssetUrl(List<dynamic> assets) {
+    String? windowsAny;
     String? any;
     for (final dynamic asset in assets) {
       final Map<String, dynamic> a = asset as Map<String, dynamic>;
@@ -731,13 +813,23 @@ class UpdateService {
       if (url.isEmpty || !_isWindowsAssetName(name)) {
         continue;
       }
-      if (name.toLowerCase().contains('windows-x64')) {
-        return url;
+      final String lowerName = name.toLowerCase();
+      if (lowerName.contains('windows-x64')) {
+        if (lowerName.endsWith('.exe')) {
+          return url;
+        }
+        windowsAny ??= url;
+      } else {
+        any ??= url;
       }
-      any ??= url;
     }
-    return any ?? _releasePageUrl();
+    return windowsAny ?? any ?? _releasePageUrl();
   }
+
+  /// 仅测试用：暴露 [Windows 资产筛选][_pickWindowsAssetUrl]，理由同 macOS。
+  @visibleForTesting
+  static String pickWindowsAssetUrlForTest(List<dynamic> assets) =>
+      _pickWindowsAssetUrl(assets);
 
   static bool _isWindowsAssetName(String name) {
     return name.endsWith('.zip') ||
@@ -745,23 +837,44 @@ class UpdateService {
         name.endsWith('.exe');
   }
 
-  /// Android 资产筛选：优先 arm64（主流机型），其次任意 .apk。
-  static String _pickAndroidApkUrl(List<dynamic> assets) {
+  /// Android 资产筛选：按设备 ABI（`abiToken`）选架构包。
+  /// - 已知 32 位（`armeabi-v7a`）：优先 armeabi 包，绝不给 arm64 包
+  ///   （装不上），没有匹配时回退 release 页面；
+  /// - arm64 或 ABI 未知：优先 arm64 包，其次任意 .apk（armeabi 包可在
+  ///   arm64 设备上兼容运行），保持历史行为。
+  static String _pickAndroidApkUrl(
+    List<dynamic> assets, {
+    String? abiToken,
+  }) {
+    final bool is32BitOnly = abiToken == 'armeabi-v7a';
+    final String preferredToken =
+        is32BitOnly ? 'armeabi-v7a' : 'arm64-v8a';
     String? any;
     for (final dynamic asset in assets) {
       final Map<String, dynamic> a = asset as Map<String, dynamic>;
       final String name = (a['name'] as String?) ?? '';
       final String url = (a['browser_download_url'] as String?) ?? '';
-      if (!url.isNotEmpty || !name.endsWith('.apk')) {
+      if (url.isEmpty || !name.endsWith('.apk')) {
         continue;
       }
-      if (name.contains('arm64-v8a')) {
+      if (name.contains(preferredToken)) {
         return url;
+      }
+      // 32 位设备只收 armeabi 包：没有匹配时宁可回退页面也不给 arm64 包。
+      if (is32BitOnly && name.contains('arm64-v8a')) {
+        continue;
       }
       any ??= url;
     }
     return any ?? _releasePageUrl();
   }
+
+  /// 仅测试用：暴露 [Android 资产筛选][_pickAndroidApkUrl]，理由同 macOS。
+  @visibleForTesting
+  static String pickAndroidApkUrlForTest(
+    List<dynamic> assets, {
+    String? abiToken,
+  }) => _pickAndroidApkUrl(assets, abiToken: abiToken);
 
   static String _releasePageUrl() =>
       'https://github.com/$_owner/$_repo/releases/latest';

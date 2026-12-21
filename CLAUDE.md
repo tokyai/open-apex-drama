@@ -115,9 +115,11 @@ SDK fork 的 Flutter 包没有 macos 平台，所以 **macOS 不走插件**：
   原生端自己监听 `didExitFullScreenNotification` 补回 floating level（原生全屏
   是独立 Space 会丢它）；退出播放页时 Dart 经 `apexduanju/window_pin` 通道发
   `unpin` 复位，避免窗口永久悬浮。不做持久化，与 Windows 一致。
-- 更新链路的平台分支统一走 `UpdateTarget`（android / windows / macos），
+- 更新链路的平台分支统一走 `UpdateTarget`（android / windows / macos / linux / ios），
   资产名 `ApexDrama-<版本>-macos-universal.zip`。macOS 只给网页下载，
-  `UpdatePrompt` 隐藏「直连下载」按钮。
+  `UpdatePrompt` 隐藏「直连下载」按钮；iOS 也不给应用内直连（未签名 IPA 装不上），
+  但探测到 SideStore / AltStore 时多「用 SideStore 安装」按钮递直装链接。
+  Android 按设备 ABI 选包（32 位设备只给 armeabi 包）。
 - `MACOSX_DEPLOYMENT_TARGET = 13.0` 由 Go 1.27 的运行时最低版本决定，不要调低。
 
 ### 播放器

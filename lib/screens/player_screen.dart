@@ -1640,12 +1640,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
 
       // Surface 就绪后再 open，否则 MediaCodec 会因 surface 为空初始化失败。
+      // macOS 窗口在后台/被遮挡时无 VSync 帧回调，endOfFrame 会一直挂起导致
+      // 后台切集与加载卡死；macOS 加短超时兜底，其余平台保持原行为。
       if (!androidAutoAdvance ||
           _currentStream == null ||
           _videoWidth <= 0 ||
           _videoHeight <= 0) {
         if (mounted) setState(() {});
-        await WidgetsBinding.instance.endOfFrame;
+        if (defaultTargetPlatform == TargetPlatform.macOS) {
+          await WidgetsBinding.instance.endOfFrame.timeout(
+            const Duration(milliseconds: 100),
+            onTimeout: () {},
+          );
+        } else {
+          await WidgetsBinding.instance.endOfFrame;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 350));
       }
       if (superseded()) {
@@ -1759,7 +1768,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           // 也不再出现；下一帧起就是正常播放的观感。
           _autoAdvanceTransition = false;
         });
-        _autoAdvanceTimeout?.cancel();
+            _autoAdvanceTimeout?.cancel();
         _autoAdvanceTimeout = null;
         _scheduleFreezeFrameRelease();
         _lastProgressWriteAt = 0;
@@ -1795,7 +1804,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           _errorPosition = player.state.position;
           _endAutoAdvanceTransition(revealControls: true);
         });
-      }
+          }
     } catch (error) {
       if (superseded()) {
         return;
@@ -1822,7 +1831,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           _errorPosition = player.state.position;
           _endAutoAdvanceTransition(revealControls: true);
         });
-      }
+          }
     } finally {
       if (!identical(warmedHead, _activeHead)) unawaited(warmedHead?.close());
       if (!identical(previousHead, _activeHead)) unawaited(previousHead?.close());
@@ -3421,6 +3430,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!_seamlessPreloadEnabled) {
       return;
     }
+    // macOS 窗口不在前台时无 VSync 帧回调，media_kit_video 的 VideoController
+    // 构造会死等 addPostFrameCallback；而 media_kit 的 NativePlayer.lock 是
+    // 全局静态锁，后台新建预加载播放器会占死全局锁并拖垮主播放器自动连播。
+    if (defaultTargetPlatform == TargetPlatform.macOS &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
     final Player? player = _player;
     if (player == null) {
       return;
@@ -3483,6 +3499,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           ? _prefetchedBundle!
           : await ref.read(playbackRepositoryProvider).resolve(info.id);
       if (superseded()) {
+        return;
+      }
+      if (defaultTargetPlatform == TargetPlatform.macOS &&
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
         return;
       }
       final StreamInfo chosen = _pickStream(bundle, _currentStream);
