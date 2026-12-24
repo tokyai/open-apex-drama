@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 全局播放偏好：倍速、自动连播、默认清晰度、每栏集数、桌面预加载。
+import '../services/device_profile.dart';
+
+/// 全局播放偏好：倍速、自动连播、默认清晰度、每栏集数、桌面预加载、视频兼容输出。
 ///
 /// 这些都是「用户习惯」而不是「单集状态」：在任意一部剧里调过之后，
 /// 换剧、切集、重启应用都沿用同一个值。模式与 appearance.dart /
@@ -21,11 +23,22 @@ const int kMaxEpisodesPerPage = 100;
 final ValueNotifier<int> episodesPerPageNotifier =
     ValueNotifier<int>(kDefaultEpisodesPerPage);
 
+/// 视频兼容输出（issue #150）：开启后播放器视频输出走 SurfaceTexture
+/// 分支，绕开部分盒子 HEVC 硬解向 ImageReader Surface 分配缓冲失败
+/// 而回退软解的问题。默认关；名单设备首次启动自动开启（见
+/// [autoEnableSurfaceTextureCompatIfNeeded]），用户手动选过以手动为准。
+final ValueNotifier<bool> surfaceTextureCompatNotifier =
+    ValueNotifier<bool>(false);
+
+/// 用户是否已经有过明确选择（手动切过开关）：决定探测能否自动开启。
+bool _surfaceTextureCompatConfigured = false;
+
 const String _kEpisodesPerPageKey = 'playback.episodesPerPage.v1';
 const String _kRateKey = 'playback.rate.v1';
 const String _kAutoPlayKey = 'playback.autoPlay.v1';
 const String _kDefinitionKey = 'playback.definition.v1';
 const String _windowsPreloadKey = 'playback.windowsPreload.v1';
+const String _kSurfaceCompatKey = 'playback.surfaceTextureCompat.v1';
 bool windowsPreloadEnabled = true;
 
 /// 桌面端下一集预加载：只用 desktop 播放链路，设置页按平台展示。
@@ -89,6 +102,15 @@ Future<void> loadPlaybackPrefs() async {
     autoPlayNotifier.value = prefs.getBool(_kAutoPlayKey) ?? true;
     preferredDefinitionNotifier.value =
         prefs.getString(_kDefinitionKey) ?? '';
+    final Object? surfaceCompat = prefs.get(_kSurfaceCompatKey);
+    if (surfaceCompat is bool) {
+      _surfaceTextureCompatConfigured = true;
+      surfaceTextureCompatNotifier.value = surfaceCompat;
+    } else {
+      // 没存过（或存的是脏值）：不算用户选过，允许名单探测自动开启。
+      _surfaceTextureCompatConfigured = false;
+      surfaceTextureCompatNotifier.value = false;
+    }
     if (rate != null && rate > 0) {
       playbackRateNotifier.value = rate;
     }
@@ -97,6 +119,8 @@ Future<void> loadPlaybackPrefs() async {
     playbackRateNotifier.value = kDefaultPlaybackRate;
     autoPlayNotifier.value = true;
     preferredDefinitionNotifier.value = '';
+    _surfaceTextureCompatConfigured = false;
+    surfaceTextureCompatNotifier.value = false;
   }
 }
 
@@ -147,5 +171,36 @@ Future<void> saveEpisodesPerPage(int count) async {
     await prefs.setInt(_kEpisodesPerPageKey, count);
   } catch (_) {
     // 落盘失败时仍沿用本次选择。
+  }
+}
+
+/// 记住视频兼容输出选择（issue #150）：手动选过即作准，
+/// 落盘失败时内存值仍生效，仅下次启动回落默认。
+Future<void> saveSurfaceTextureCompat(bool enabled) async {
+  surfaceTextureCompatNotifier.value = enabled;
+  _surfaceTextureCompatConfigured = true;
+  try {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kSurfaceCompatKey, enabled);
+  } catch (_) {
+    // 落盘失败不影响本次播放。
+  }
+}
+
+/// 名单设备首次自动开启视频兼容输出（issue #150）。
+///
+/// 用户从未手动选过、且原生探测命中名单机型时才自动开启，
+/// 与「电视遥控模式」的自动开启同一先例：手动选择永远优先，
+/// 普通设备不写任何偏好。探测函数可注入以便单测。
+Future<void> autoEnableSurfaceTextureCompatIfNeeded({
+  Future<bool> Function()? knownDeviceDetector,
+}) async {
+  if (_surfaceTextureCompatConfigured) {
+    return;
+  }
+  final Future<bool> Function() detect =
+      knownDeviceDetector ?? detectSurfaceCompatDevice;
+  if (await detect()) {
+    await saveSurfaceTextureCompat(true);
   }
 }

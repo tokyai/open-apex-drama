@@ -1,6 +1,7 @@
 import 'package:apexduanju/data/mock_data.dart';
 import 'package:apexduanju/data/repository/mock_repositories.dart';
 import 'package:apexduanju/models/drama.dart';
+import 'package:apexduanju/player/player_environment.dart';
 import 'package:apexduanju/providers/data_providers.dart';
 import 'package:apexduanju/screens/player_screen.dart';
 import 'package:apexduanju/theme/app_theme.dart';
@@ -8,12 +9,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'support/fake_platform_player.dart';
+
 /// 播放页点击序列回归：单击/双击分离、双击不被拆成两次单击。
 ///
 /// 断言用「锁定入口按钮」（tooltip '锁定控制层'）是否在树上——它只在
 /// 移动端横屏且控制层可见时渲染，正好可作为控制层可见性的探针。
 void main() {
   final Drama drama = mockFeatured.first;
+  late FakePlatformPlayer created;
 
   // widget 测试里 defaultTargetPlatform 默认就是 android，无需覆盖。
 
@@ -33,7 +37,16 @@ void main() {
         child: MaterialApp(
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
-          home: PlayerScreen(drama: drama),
+          home: PlayerScreen(
+            drama: drama,
+            environment: PlayerEnvironment(
+              now: DateTime.now,
+              platformPlayerFactory: () {
+                created = FakePlatformPlayer();
+                return created;
+              },
+            ),
+          ),
         ),
       ),
     );
@@ -54,6 +67,8 @@ void main() {
 
   testWidgets('横屏单击切换控制栏，320ms 后生效', (WidgetTester tester) async {
     await pumpPlayer(tester, const Size(800, 400));
+    await created.play();
+    await tester.pump();
     expect(controlsVisible(tester), isTrue);
 
     await tester.tapAt(const Offset(400, 120));

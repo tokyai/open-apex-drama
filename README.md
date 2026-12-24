@@ -4,13 +4,16 @@
 
   第三方短剧客户端，非官方、免登录、免费使用。
 
-  [![Platforms](https://img.shields.io/badge/Platforms-Android%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-3DDC84?style=for-the-badge)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
+  简体中文 | [English](README_EN.md)
+
+  [![Release](https://img.shields.io/github/v/release/Sxuan-Coder/open-apex-drama?style=flat&color=3DDC84&logo=github&logoColor=white&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest) [![Platforms](https://img.shields.io/badge/Platforms-Android%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-3DDC84?style=flat)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
 
   <a href="https://trendshift.io/repositories/367301?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-367301" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/367301/daily?language=Dart" alt="Sxuan-Coder%2Fopen-apex-drama | Trendshift" width="250" height="55"></a>
 
-  [![Downloads](https://img.shields.io/github/downloads/Sxuan-Coder/open-apex-drama/total?style=for-the-badge&color=FFD559)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
-  [![License](https://img.shields.io/badge/License-AGPL_v3-blue?style=for-the-badge)](https://www.gnu.org/licenses/agpl-3.0)
-  [![官网](https://img.shields.io/badge/官网-apexdrama.sxapex.com-FF6B9D?style=for-the-badge&logo=googlechrome&logoColor=white)](https://apexdrama.sxapex.com)
+  [![Downloads](https://img.shields.io/github/downloads/Sxuan-Coder/open-apex-drama/total?style=flat&color=FFD559)](https://github.com/Sxuan-Coder/open-apex-drama/releases/latest)
+  [![License](https://img.shields.io/badge/License-AGPL_v3-blue?style=flat)](https://www.gnu.org/licenses/agpl-3.0)
+  [![官网](https://img.shields.io/badge/官网-apexdrama.sxapex.com-FF6B9D?style=flat&logo=googlechrome&logoColor=white)](https://apexdrama.sxapex.com)
+  [![Telegram](https://img.shields.io/badge/Telegram-ApexDrama-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/ApexDrama)
 </div>
 
 ## 截图
@@ -44,20 +47,23 @@
 
 免登录、匿名设备直连，无需账号即可看全站。支持 Android、iOS、Windows、macOS 与 Linux，
 五个平台共用一套 Flutter 代码，提供内容浏览、播放、投屏、下载与观看数据同步。
-其中 Linux 为实验性支持：可看真实数据，但暂不支持投屏、应用内更新与 WebDAV 同步。
+其中 Linux 为实验性支持：可看真实数据，有应用内更新提醒（网页下载后自行解压替换）；
+暂不支持投屏与 WebDAV 同步。
 
 ### 内容浏览
 
 - **首页推荐**：多频道内容流与「换一换」，最近更新一屏直达
-- **搜索**：按剧名搜索，结果即搜即看；保留本地搜索历史，多季剧结果标注「第N季」角标
-- **分类与榜单**：按题材筛选，全站播放热度榜单每日更新
+- **搜索**：按剧名搜索，结果即搜即看；保留本地搜索历史，多季剧结果标注「第N季」角标，
+  电影 / 漫剧按类型标注，不再全标短剧
+- **分类与榜单**：按题材筛选并记住上次选择的场景，桌面端筛选栏紧凑下拉一屏放下；
+  全站播放热度榜单每日更新
 - **详情页**：剧情简介、多季切换、选集网格（点集号直接进播放器），一键收藏与系统分享
 
 ### 播放器（核心）
 
 - **加密流解密播放**：内置解密与播放协议，自动处理签名与过期
 - **多档清晰度**：播放中即时切换，无需退出重进
-- **倍速与长按加速**：多档倍速常驻可选；移动端长按画面临时加速、松手即回原速；桌面端长按 → 键临时加速（点按 → 快进 5 秒），鼠标交互不变
+- **倍速与长按加速**：0.5 倍到 6 倍多档常驻可选；移动端长按画面临时加速、松手即回原速；桌面端长按 → 键临时加速（点按 → 快进 5 秒），鼠标交互不变
 - **选集与自动连播**：选集面板随手可开，播完自动进入下一集；手机上会提前准备好
   下一集，连播切换更快
 - **进度续播**：每 5 秒保存进度，再次进入自动跳到上次位置
@@ -91,6 +97,8 @@
 - **选中项看得清**：遥控器移到哪一项，屏幕上就高亮哪一项，不会按了却不知道选中的是哪
 - **返回键好用了**：按返回键一步步退——先退出内容、再回首页，最后才退出应用
 - **方向键就能用**：首页和看剧页都能用方向键翻页，选集列表也能上下左右挑选
+- **电视上搜索**：遥控模式下调起系统输入法，全拼键盘左右布局（左边打字、右边出结果），
+  按搜索键先聚焦第一条候选词，确认后才真正搜索
 - **电视上的老毛病修好了**：修掉了两路声音同时响、同一集开头播两遍、快速换剧
   残留声音等问题
 
@@ -98,8 +106,11 @@
 
 - **键盘快捷键**：空格播放/暂停，←/→ 快退快进 10 秒，↑/↓ 或 PageUp/PageDown 切集，
   F 全屏，M 静音，Esc 退出全屏或小窗
-- **小窗模式（Windows）**：悬浮小窗继续播放，边看边做别的
-- **窗口全屏与自适应布局**：宽窗口左侧导航，窄窗口底部导航
+- **小窗模式（Windows / macOS）**：悬浮小窗继续播放，边看边做别的
+- **旋转画面（Windows / macOS）**：播放页可旋转画面方向，配合显示器竖放看竖屏
+- **Windows 播放更省电**：D3D11 硬件渲染，硬解不可用时自动回落软解
+- **液态玻璃侧边栏与自适应布局**：宽窗口左侧毛玻璃导航，「榜单」与「最近更新」已提升为
+  一级入口；窄窗口底部导航
 - **宽屏双栏布局**：宽窗口下详情页左边看剧信息、右边选集，设置中心也分左右两栏，
   搜索与分类页同样适配宽屏
 
@@ -115,7 +126,10 @@
 - **自动检查更新**：启动后后台检查，GitHub 接口失败时回退国内镜像清单
 - **多镜像并发下载**：三个国内镜像 + 官方直链同时下载，谁快用谁
 - **下载前测速**：启动后后台实测各镜像首字节延迟，结果缓存 6 小时
-- **一键安装**：Android 下载完成直接调起安装，Windows 提供安装器与 zip
+- **下载先校验再安装**：安装包落盘前先校验完整性，不合格的包不会被安装
+- **一键安装**：Android 下载完成直接调起安装，Windows 提供安装器与 zip；iOS 检测到
+  SideStore / AltStore 已安装时可直接递交 IPA 安装，未装则走网页下载；
+  macOS 与 Linux 只给网页下载，需自行解压替换
 
 ### 设置与隐私
 
@@ -125,7 +139,8 @@
 
 ### 外观
 
-- **深浅双主题**：支持跟随系统，全程语义化配色，不写死颜色
+- **深浅双主题**：支持跟随系统，全程语义化配色，不写死颜色；详情页跟随全局明暗，
+  浅色模式下不再整页深色
 - **沉浸式封面**：详情页封面取色渐变与氛围光，移动端竖屏沉浸式体验
 
 ## 系统要求
@@ -144,8 +159,10 @@
 - **Windows**：下载 setup.exe 安装器，或解压便携版 zip 后运行。
 - **iOS**：下载未签名 IPA，使用 AltStore、SideStore 或 Sideloadly 自签安装。
   已在 Mac 上的 iOS 模拟器验证播放与基本使用正常。
-- **macOS**：下载 macos-universal.zip，将 ApexDrama.app 拖入「应用程序」。
-  包采用 ad-hoc 签名、未做 Apple 公证；首次打开被系统拦截时，在终端执行：
+- **macOS**：下载 macos-universal.zip 解压，将 ApexDrama.app 拖入「应用程序」。
+  包采用 ad-hoc 签名、未做 Apple 公证；解压后把 ApexDrama.app 与包内的「首次打开.command」
+  放在同一目录，双击该文件即可自动清除隔离标记并打开应用。若双击 `.command` 被系统拦下，
+  右键点它 →「打开」→ 再点「打开」；仍打不开时在终端执行：
 
   ```bash
   xattr -dr com.apple.quarantine /Applications/ApexDrama.app
@@ -176,94 +193,33 @@ SDK 为水果平台短剧的非官方第三方库（Apache-2.0），通过 git �
 macOS 通过 Runner 内的 Swift 通道、Linux 通过构建期 Go 生成的原生桥，接入同一 SDK 的
 Go 核心（见 [docs/build.md](docs/build.md) 的 Linux 桌面开发一节）。
 
+## 交流
+
+欢迎加入 Telegram 交流群反馈问题、提出功能建议或聊聊使用体验：
+
+[![Telegram](https://img.shields.io/badge/Telegram-ApexDrama交流群-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/ApexDrama)
+
 ## 参与贡献
 
 欢迎任何形式的贡献：修 Bug、加功能、改进文档、补充测试。动手前请先开一个 Issue
 说明你想做什么，避免和别人重复劳动。
 
-### 开发环境
+开发环境、本地运行、分支与提交规范、PR 格式与合并门禁等详细约定，统一见
+[贡献指南](CONTRIBUTING.md)；完整的构建、签名、打包与版本号规则见
+[docs/build.md](docs/build.md)。本节不再重复维护细则，避免两处文档互相漂移。
 
-| 项目 | 要求 |
-|---|---|
-| Flutter | 稳定版，Dart SDK `^3.13.7`（以 `pubspec.yaml` 为准），CI 使用 3.47.9 |
-| Android | Android SDK 与构建工具链，JDK 17；`flutter doctor` 全绿即可 |
-| Windows | Visual Studio 2022，勾选「使用 C++ 的桌面开发」工作负载 |
-| iOS / macOS | Mac + 完整 Xcode + CocoaPods；macOS SDK 静态库构建还需要 Go |
-| Linux | Flutter Linux 桌面工具链、GTK 3 开发库、libmpv，以及 Go（构建期编 SDK 原生桥） |
-| Git | 依赖里有 git 仓库形式的 SDK，需要能访问 GitHub |
-
-安装好 Flutter 后先确认环境：
-
-```bash
-flutter doctor
-```
-
-### 本地运行
+最简入门：
 
 ```bash
 git clone https://github.com/Sxuan-Coder/open-apex-drama.git
 cd open-apex-drama
-flutter pub get          # 拉取依赖（含 git 依赖的 SDK 与预编译原生库）
-flutter run              # 调试运行，有多个设备时会让你选
-flutter run -d windows   # 只跑 Windows 桌面版
-flutter run -d linux     # 只跑 Linux 桌面版（需 GTK 3 / libmpv / Go）
-flutter run --dart-define=USE_MOCK=true   # 用内置假数据启动，不连真实接口
+flutter pub get
+flutter run                              # 调试运行，有多个设备时会让你选
+flutter run --dart-define=USE_MOCK=true  # 用内置假数据启动，不连真实接口
 ```
 
-提交前必须通过的两项检查：
-
-```bash
-flutter analyze          # 静态检查，必须零 issue
-flutter test             # 全部单元 / widget 测试
-```
-
-完整的构建、签名、打包与版本号规则见 [docs/build.md](docs/build.md)。
-
-### 贡献流程
-
-1. **Fork** 本仓库，然后 clone 到本地。
-2. **新开分支**：从最新的 `master` 拉出，按改动类型加前缀：
-   `feat/`（新功能）、`fix/`（修 Bug）、`docs/`（文档）、`refactor/`（重构）、
-   `test/`（测试）、`chore/`（杂项）。不要直接在 `master` 上提交。
-3. **提交**：使用语义化 commit，格式为 `<type>(scope): <摘要>`，
-   例如 `feat(player): 支持长按临时倍速`。一个 commit 只做一件事。
-4. **提 PR**：合并目标为 `master`。**每个 PR 的粒度尽量细**，一个 PR 只解决一个问题；
-   大功能请拆成多个可以独立合并的小 PR。
-5. **等待 CI**：`flutter analyze` 与 `flutter test` 全绿后由维护者合并（使用 merge commit，
-   保留分支历史）。
-
-补充约定：
-
-- 单次改动超过 400 行必须走 PR，不能直接推 `master`。
-- 文案用中文，代码标识符用英文；界面颜色走主题里的语义化配色，不要写死色值。
-- 界面层不要直接引用底层 SDK，数据访问统一走仓库层。
-- 新增用户可见的行为变化时，请同时补充或更新对应的测试。
-
-### PR 格式
-
-PR 描述固定分三块，**可以附图片或 GIF 辅助说明**（界面改动建议带上前后对比截图）。
-
-```markdown
-## Why to do
-
-为什么要做这个改动？说明背景和要解决的问题，例如：
-- 用户反馈横屏时容易误触
-- Issue #123：选集面板点不中
-
-## How to do
-
-怎么做的？说明实现思路和改了哪些地方，例如：
-- 新增控制层锁定状态，锁定后屏蔽手势
-- 改动文件：`lib/screens/player_screen.dart`、`lib/widgets/...`
-
-## How to test
-
-怎么验证的？写清实际跑过的命令和结果，没验证到的也要说明，例如：
-- `flutter analyze` 零 issue
-- `flutter test` 全量 215 个用例通过
-- Android 模拟器实测：锁定后手势不响应（见下图）
-- iOS 模拟器实测：播放与基本使用正常
-```
+提 PR 前必须通过 `flutter analyze`（零 issue）与 `flutter test`（全部通过）；
+更细的验证要求与 PR 描述模板见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 开源协议
 
@@ -308,9 +264,10 @@ PR 描述固定分三块，**可以附图片或 GIF 辅助说明**（界面改�
 <!-- contributors:start -->
 <a href="https://github.com/Sxuan-Coder"><img src="https://github.com/Sxuan-Coder.png?size=64" width="48" height="48" alt="Sxuan-Coder" title="Sxuan-Coder"></a>
 <a href="https://github.com/Baiqibushitouxiang"><img src="https://github.com/Baiqibushitouxiang.png?size=64" width="48" height="48" alt="Baiqibushitouxiang" title="Baiqibushitouxiang"></a>
+<a href="https://github.com/jsjllymxbl"><img src="https://github.com/jsjllymxbl.png?size=64" width="48" height="48" alt="jsjllymxbl" title="jsjllymxbl"></a>
 <a href="https://github.com/ELDment"><img src="https://github.com/ELDment.png?size=64" width="48" height="48" alt="ELDment" title="ELDment"></a>
-<a href="https://github.com/tinkerbellqwq"><img src="https://github.com/tinkerbellqwq.png?size=64" width="48" height="48" alt="tinkerbellqwq" title="tinkerbellqwq"></a>
 <a href="https://github.com/Fs2qFtoS"><img src="https://github.com/Fs2qFtoS.png?size=64" width="48" height="48" alt="Fs2qFtoS" title="Fs2qFtoS"></a>
+<a href="https://github.com/tinkerbellqwq"><img src="https://github.com/tinkerbellqwq.png?size=64" width="48" height="48" alt="tinkerbellqwq" title="tinkerbellqwq"></a>
 <a href="https://github.com/cqc0101"><img src="https://github.com/cqc0101.png?size=64" width="48" height="48" alt="cqc0101" title="cqc0101"></a>
 <!-- contributors:end -->
 

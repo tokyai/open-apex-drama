@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../app_state/danmaku_prefs.dart';
 import '../app_state/playback_prefs.dart';
+import '../services/device_profile.dart';
 import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
 import '../widgets/danmaku_settings_common.dart';
@@ -135,6 +138,55 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
                           ),
                         ),
                       ],
+                    ),
+                  ],
+                  // 视频兼容输出只在 Android 上有意义（issue #150）：
+                  // 桌面与 iOS 没有该引擎分支的适用场景，展示只会误导。
+                  // 用 defaultTargetPlatform 与视频输出层口径一致；
+                  // widget 测试默认报 Android，开关交互可测。
+                  if (defaultTargetPlatform == TargetPlatform.android) ...<
+                    Widget
+                  >[
+                    const SizedBox(height: 16),
+                    const SettingsSectionTitle(text: '画面与性能'),
+                    SettingsGroup(
+                      children: <Widget>[
+                        ValueListenableBuilder<bool>(
+                          valueListenable: surfaceTextureCompatNotifier,
+                          builder:
+                              (
+                                BuildContext context,
+                                bool enabled,
+                                Widget? child,
+                              ) {
+                                return SettingTile(
+                                  icon: Icons.video_settings_rounded,
+                                  title: '视频兼容输出',
+                                  showDivider: false,
+                                  trailing: Switch(
+                                    value: enabled,
+                                    onChanged: (bool value) {
+                                      unawaited(
+                                        saveSurfaceTextureCompat(value),
+                                      );
+                                      unawaited(applySurfaceCompat(value));
+                                    },
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                );
+                              },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '部分电视盒子播放高清视频卡顿时可开启；已确认的问题机型会自动开启。修改后下次打开播放器生效。',
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.5,
+                        color: context.colors.textTertiary,
+                      ),
                     ),
                   ],
                   const SizedBox(height: 16),

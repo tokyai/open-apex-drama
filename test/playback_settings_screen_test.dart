@@ -133,6 +133,8 @@ void main() {
   testWidgets('弹幕字号档位与播放页面板共用同一份设置', (WidgetTester tester) async {
     await pumpScreen(tester);
 
+    await tester.ensureVisible(find.text('大'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('大'));
     await tester.pumpAndSettle();
 

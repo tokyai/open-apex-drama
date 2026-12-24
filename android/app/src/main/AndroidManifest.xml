@@ -6,10 +6,20 @@
          搜索的回包是单播，收发都不需要组播锁，所以只要联网权限。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- TV 兼容声明：手机 / 平板与电视共用同一个包，触屏与 Leanback 都按可选，
+         否则电视会被判成不兼容、手机也会被电视商店排除。 -->
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+
     <application
         android:label="酷甜短剧"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:banner="@drawable/tv_banner"
         android:usesCleartextTraffic="true"><!-- 自建 / 局域网 WebDAV 常用 http，地址由用户自行填写 -->
         <activity
             android:name=".MainActivity"
@@ -31,6 +41,8 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+                <!-- 电视桌面只认 LEANBACK_LAUNCHER；与 LAUNCHER 同在时手机和 TV 都能看到入口 -->
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.

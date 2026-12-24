@@ -28,6 +28,7 @@ import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
 import '../widgets/page_header.dart';
 import '../widgets/page_layout.dart';
+import '../widgets/pill_segmented_control.dart';
 import '../widgets/setting_tile.dart';
 import '../widgets/settings_group.dart';
 import 'about_screen.dart';
@@ -65,8 +66,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final GlobalKey _exportTileKey = GlobalKey();
 
   bool _notificationsEnabled = true;
-  bool _followSystem = true;
-  bool _nightMode = false;
   bool _checkingUpdate = false;
   bool _exporting = false;
   int _desktopCategory = 0;
@@ -79,16 +78,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void initState() {
     super.initState();
     _loadVersion();
-    switch (appearanceMode.value) {
-      case ThemeMode.system:
-        _followSystem = true;
-      case ThemeMode.dark:
-        _followSystem = false;
-        _nightMode = true;
-      case ThemeMode.light:
-        _followSystem = false;
-        _nightMode = false;
-    }
   }
 
   /// 真实版本号；插件未注册或读取失败时保持空值（不展示版本）。
@@ -128,11 +117,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  void _applyAppearance() {
-    saveAppearance(
-      _followSystem
-          ? ThemeMode.system
-          : (_nightMode ? ThemeMode.dark : ThemeMode.light),
+  /// 外观模式行：跟随系统 / 浅色模式 / 深色模式三段胶囊，状态直接绑
+  /// [appearanceMode] notifier，不再维护本地双开关状态。
+  Widget _appearanceTile({bool showDivider = false}) {
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: appearanceMode,
+      builder: (BuildContext context, ThemeMode mode, _) => SettingTile(
+        icon: Icons.brightness_auto_outlined,
+        title: '外观模式',
+        showDivider: showDivider,
+        trailing: PillSegmentedControl(
+          labels: const <String>['跟随系统', '浅色模式', '深色模式'],
+          selectedIndex: switch (mode) {
+            ThemeMode.system => 0,
+            ThemeMode.light => 1,
+            ThemeMode.dark => 2,
+          },
+          segmentWidth: 68,
+          onSelected: (int index) => saveAppearance(
+            switch (index) {
+              1 => ThemeMode.light,
+              2 => ThemeMode.dark,
+              _ => ThemeMode.system,
+            },
+          ),
+        ),
+      ),
     );
   }
 
@@ -179,78 +189,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  /// 更新通道入口：稳定 / 预发布，点开弹层切换。
+  /// 更新通道入口：行内胶囊分段，稳定 / 预发布都在上面，左右滑动切换。
   Widget _updateChannelTile() {
-    return SettingTile(
-      icon: Icons.alt_route_rounded,
-      title: Platform.isAndroid ? '核心更新通道' : '更新通道',
-      value: null,
-      trailing: ValueListenableBuilder<UpdateChannel>(
-        valueListenable: updateChannelNotifier,
-        builder: (BuildContext context, UpdateChannel channel, _) => Text(
-          channel.label,
-          style: TextStyle(
-            fontSize: 14,
-            color: context.colors.textSecondary,
-          ),
+    return ValueListenableBuilder<UpdateChannel>(
+      valueListenable: updateChannelNotifier,
+      builder: (BuildContext context, UpdateChannel channel, _) => SettingTile(
+        icon: Icons.alt_route_rounded,
+        title: Platform.isAndroid ? '核心更新通道' : '更新通道',
+        trailing: PillSegmentedControl(
+          labels: const <String>['稳定', '预发布'],
+          selectedIndex: channel == UpdateChannel.prerelease ? 1 : 0,
+          onSelected: _selectUpdateChannel,
         ),
       ),
-      onTap: _pickUpdateChannel,
     );
   }
 
-  /// Android 切换通道时不再查询 APK。
-  Future<void> _pickUpdateChannel() async {
-    final UpdateChannel? picked = await showModalBottomSheet<UpdateChannel>(
-      context: context,
-      backgroundColor: context.colors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (BuildContext sheetContext) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 4),
-                child: Text(
-                  '更新通道',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: context.colors.textPrimary,
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 12),
-                child: Text(
-                  '预发布更新更及时，稳定更稳定',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: context.colors.textSecondary,
-                  ),
-                ),
-              ),
-              for (final UpdateChannel channel in UpdateChannel.values)
-                ListTile(
-                  title: Text(channel.label),
-                  subtitle: Text(channel.description),
-                  trailing: channel == updateChannelNotifier.value
-                      ? Icon(Icons.check_rounded, color: context.colors.brand)
-                      : null,
-                  onTap: () => Navigator.of(sheetContext).pop(channel),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (picked == null || picked == updateChannelNotifier.value) {
+  /// Android 只重查核心；桌面清除旧通道的检查缓存后再查应用版本。
+  Future<void> _selectUpdateChannel(int index) async {
+    final picked = index == 1 ? UpdateChannel.prerelease : UpdateChannel.stable;
+    if (picked == updateChannelNotifier.value) {
       return;
     }
     await saveUpdateChannel(picked);
@@ -467,41 +425,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                       children: <Widget>[
                   SettingsGroup(
-                    children: <Widget>[
-                      SettingTile(
-                        icon: Icons.brightness_auto_outlined,
-                        title: '跟随系统',
-                        trailing: Switch(
-                          value: _followSystem,
-                          onChanged: (bool value) {
-                            setState(() => _followSystem = value);
-                            _applyAppearance();
-                          },
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                      SettingTile(
-                        icon: Icons.dark_mode_outlined,
-                        title: '夜间模式',
-                        showDivider: false,
-                        trailing: Switch(
-                          // 跟随系统时展示当前生效状态但不可操作
-                          value: _followSystem
-                              ? MediaQuery.platformBrightnessOf(context) ==
-                                    Brightness.dark
-                              : _nightMode,
-                          onChanged: _followSystem
-                              ? null
-                              : (bool value) {
-                                  setState(() => _nightMode = value);
-                                  _applyAppearance();
-                                },
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                    ],
+                    children: <Widget>[_appearanceTile()],
                   ),
                   const SizedBox(height: 16),
                   SettingsGroup(
@@ -777,35 +701,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       0 => <Widget>[
         SettingsGroup(
           children: <Widget>[
-            SettingTile(
-              icon: Icons.brightness_auto_outlined,
-              title: '跟随系统',
-              trailing: Switch(
-                value: _followSystem,
-                onChanged: (bool value) {
-                  setState(() => _followSystem = value);
-                  _applyAppearance();
-                },
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-            ),
-            SettingTile(
-              icon: Icons.dark_mode_outlined,
-              title: '夜间模式',
-              trailing: Switch(
-                value: _followSystem
-                    ? MediaQuery.platformBrightnessOf(context) ==
-                          Brightness.dark
-                    : _nightMode,
-                onChanged: _followSystem
-                    ? null
-                    : (bool value) {
-                        setState(() => _nightMode = value);
-                        _applyAppearance();
-                      },
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-            ),
+            _appearanceTile(showDivider: true),
             SettingTile(
               icon: Icons.notifications_none_rounded,
               title: '消息通知',

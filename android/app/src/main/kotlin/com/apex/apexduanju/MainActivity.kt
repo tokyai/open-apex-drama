@@ -8,9 +8,11 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import android.view.inputmethod.InputMethodManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.renderer.FlutterRenderer
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -27,6 +29,7 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val INSTALL_PERMISSION = 7214
+        const val TAG = "ApexMainActivity"
         const val CHANNEL = "apexduanju/install"
         const val DEVICE_CHANNEL = "apexduanju/device"
     }
@@ -52,6 +55,13 @@ class MainActivity : FlutterActivity() {
                     "isTv" -> result.success(isTvEnvironment())
                     "showKeyboard" -> result.success(showKeyboard())
                     "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                    "isSurfaceCompatDevice" -> result.success(isSurfaceCompatDevice())
+                    "setForceSurfaceTexture" -> {
+                        setForceSurfaceProducerGlTextures(
+                            call.argument<Boolean>("enabled") == true,
+                        )
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -76,6 +86,39 @@ class MainActivity : FlutterActivity() {
         packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
             (getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)
                 ?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+
+    /**
+     * 视频输出兼容名单（issue #150）：名单机型的厂商 OMX 解码器向
+     * Flutter 默认的 ImageReader Surface 分配输出缓冲失败（报 -1010），
+     * 播放器回退软解或起播失败；走 SurfaceTexture 分支后正常。只放有
+     * 同类故障实测记录的机型，新增机型在此追加并注明依据：
+     * - oneday/MIBOX4（Mi Box S 一代，issue #150 本地报告者实测）；
+     * - sabrina（Chromecast with Google TV 4K，Amlogic awesome2，
+     *   flutter/flutter#155355；该机型无公开确切的 MODEL 值，
+     *   DEVICE 代号本身唯一，故只按 DEVICE 匹配）；
+     * - NOH-AN01 / ALN-AL00（华为 Mate 40 Pro / Mate 60 Pro，海思
+     *   解码器对 ImageReader/AHB 表面协商缓冲被拒，
+     *   flutter/flutter#188560、#195782）。
+     * 放在原生侧是让 Dart 侧探测保持无平台细节。
+     */
+    private fun isSurfaceCompatDevice(): Boolean =
+        (Build.DEVICE == "oneday" && Build.MODEL == "MIBOX4") ||
+            Build.DEVICE == "sabrina" ||
+            Build.MODEL == "NOH-AN01" ||
+            Build.MODEL == "ALN-AL00"
+
+    /**
+     * 置位 Flutter 引擎的 SurfaceProducer 全局开关：true 时此后创建的
+     * SurfaceProducer 走 SurfaceTexture 分支（已创建的实例不受影响）。
+     * 必须编译期直引、不能用反射：release 构建经 R8 混淆后引擎类与
+     * 字段都被改名（issue #150 二轮复测实证：类名变 `e`、字段变 `i`，
+     * 按原名反射找不到字段且异常被吞），直引则由编译器在构建期
+     * 绑定、上游改名时构建直接失败而非静默失效。
+     */
+    private fun setForceSurfaceProducerGlTextures(enabled: Boolean) {
+        FlutterRenderer.debugForceSurfaceProducerGlTextures = enabled
+        Log.i(TAG, "forceSurfaceProducerGlTextures=$enabled")
+    }
 
     /**
      * 强制调起系统软键盘（电视端，issue #135）：电视上输入框只聚焦不弹键盘，

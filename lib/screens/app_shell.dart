@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../app_state/update_channel_prefs.dart';
 import '../multi_source/source_browser.dart';
 import '../providers/data_providers.dart';
 import '../providers/sync_providers.dart';
@@ -17,6 +18,7 @@ import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
 import '../widgets/app_bottom_nav.dart';
 import '../widgets/app_side_nav.dart';
+import '../widgets/update_channel_guide.dart';
 import 'category_screen.dart';
 import 'drama_detail_screen.dart';
 import 'following_screen.dart';
@@ -152,6 +154,25 @@ class _AppShellState extends ConsumerState<AppShell> {
     }
   }
 
+  /// 用户确认后保存通道并清除旧缓存；推迟只对本次安装的版本生效。
+  Future<void> _maybeShowChannelGuide(String currentVersion) async {
+    if (!shouldShowUpdateChannelGuide(
+      channelChosen: updateChannelChosenNotifier.value,
+      postponedVersion: guidePostponedVersion,
+      currentVersion: currentVersion,
+    )) {
+      return;
+    }
+    final UpdateChannel? picked = await showUpdateChannelGuide(context);
+    if (!mounted) return;
+    if (picked == null) {
+      await saveGuidePostponedVersion(currentVersion);
+      return;
+    }
+    await saveUpdateChannel(picked);
+    await UpdateService.clearCache();
+  }
+
   // 整包优先，服务不可达或没有弹窗时仍允许 Android 检查核心。
   Future<void> _startupUpdateCheck() async {
     if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
@@ -163,7 +184,10 @@ class _AppShellState extends ConsumerState<AppShell> {
     try {
       final info = await PackageInfo.fromPlatform();
       if (!mounted) return;
+      // 移动端整包走独立 OTA，Android 通道只管核心。桌面先选通道再查版本，避免叠窗。
       if (!Platform.isAndroid && !Platform.isIOS) {
+        await _maybeShowChannelGuide(info.version);
+        if (!mounted) return;
         unawaited(UpdateMirrorProbe.warmUp(currentVersion: info.version));
       }
       prompted = await UpdatePrompt.check(

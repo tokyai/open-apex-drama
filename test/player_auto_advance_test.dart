@@ -98,6 +98,100 @@ void main() {
     expect(eligible(1, 2), isFalse);
   });
 
+  test('片头暖存资格：加密渐进 MP4 可暖，HLS/DASH/bytevc2 不可', () {
+    StreamInfo stream({
+      String url = 'https://cdn.example.com/ep.mp4',
+      String codec = 'bytevc1',
+      bool protectedStream = false,
+      String encryption = '',
+      Map<String, String>? httpHeaders,
+      bool hls = false,
+      bool dash = false,
+    }) => StreamInfo(
+      definition: '720p',
+      url: url,
+      backupUrl: '',
+      codec: codec,
+      protected: protectedStream,
+      encryption: encryption,
+      httpHeaders: httpHeaders,
+      hls: hls,
+      dash: dash,
+    );
+
+    bool can(StreamInfo s, {String? uri}) =>
+        canWarmEpisodeHead(stream: s, uri: uri == null ? null : Uri.parse(uri));
+
+    final Uri good = Uri.parse('https://cdn.example.com/ep.mp4');
+    expect(canWarmEpisodeHead(stream: stream(), uri: good), isTrue);
+    // issue #149：加密 MP4 的字节在回环服务里原样转发，mpv 照常按
+    // decryption_key 解密，所以带密钥的流也要能暖，否则每次冷开流黑屏。
+    expect(
+      canWarmEpisodeHead(
+        stream: stream(protectedStream: true, encryption: 'cenc-aes-ctr'),
+        uri: good,
+      ),
+      isTrue,
+    );
+    final withHeaders = stream(httpHeaders: const {'User-Agent': 'player'});
+    expect(canWarmEpisodeHead(stream: withHeaders, uri: good), isFalse);
+    expect(canWarmEpisodeHead(stream: stream(hls: true), uri: good), isFalse);
+    expect(canWarmEpisodeHead(stream: stream(dash: true), uri: good), isFalse);
+    expect(
+      canWarmEpisodeHead(stream: stream(codec: 'bytevc2'), uri: good),
+      isFalse,
+    );
+    expect(canWarmEpisodeHead(stream: stream(), uri: null), isFalse, reason: '无 uri');
+    expect(can(stream(), uri: 'ftp://cdn.example.com/ep.mp4'), isFalse);
+    expect(can(stream(url: '')), isFalse, reason: '空地址无 uri 时不可暖');
+  });
+
+  test('无缝预加载平台门禁：桌面开启，安卓与 iOS 不开', () {
+    // 安卓真机验证结论（issue #150 二轮）：纹理路提升的播放器整集停在
+    // vo=gpu + hwdec=no 软解（CPU ~92%），直开 embed 硬解仅 ~35%，故关闭。
+    expect(seamlessPreloadEnabledForPlatform(TargetPlatform.android), isFalse);
+    expect(seamlessPreloadEnabledForPlatform(TargetPlatform.windows), isTrue);
+    expect(seamlessPreloadEnabledForPlatform(TargetPlatform.macOS), isTrue);
+    expect(seamlessPreloadEnabledForPlatform(TargetPlatform.linux), isTrue);
+    expect(seamlessPreloadEnabledForPlatform(TargetPlatform.iOS), isFalse);
+  });
+
+  test('安卓预加载首帧就绪：尺寸与时长都到位才算备好', () {
+    expect(
+      preloadFirstFrameReady(width: 720, height: 1280, duration: const Duration(seconds: 60)),
+      isTrue,
+    );
+    expect(
+      preloadFirstFrameReady(width: 0, height: 1280, duration: const Duration(seconds: 60)),
+      isFalse,
+    );
+    expect(
+      preloadFirstFrameReady(width: 720, height: 0, duration: const Duration(seconds: 60)),
+      isFalse,
+    );
+    expect(
+      preloadFirstFrameReady(width: 720, height: 1280, duration: Duration.zero),
+      isFalse,
+    );
+  });
+
+  test('黑帧判定：全黑帧判黑，任一采样像素够亮判非黑', () {
+    // 4x2 的纯黑 RGBA。
+    final black = Uint8List(4 * 2 * 4);
+    expect(frameMostlyBlack(rgba: black, width: 4, height: 2), isTrue);
+    // 混入一颗亮像素（采样步长在小图为 1，必然命中）。
+    final bright = Uint8List.fromList(black);
+    bright[0] = 200;
+    expect(frameMostlyBlack(rgba: bright, width: 4, height: 2), isFalse);
+    // 只有微光（< 阈值）仍视为黑，避免真机上死黑以外的噪声漏判。
+    final dim = Uint8List.fromList(black);
+    dim[4] = 4;
+    expect(frameMostlyBlack(rgba: dim, width: 4, height: 2), isTrue);
+    // 无像素数据无法判定，不误判。
+    expect(frameMostlyBlack(rgba: Uint8List(0), width: 0, height: 0), isFalse);
+    expect(frameMostlyBlack(rgba: Uint8List(4), width: 4, height: 2), isFalse);
+  });
+
   testWidgets('安卓竖屏自动下一集复用已出画的播放器并立即开流', (tester) async {
     await pumpPlayer(tester, size: const Size(390, 844));
     final player = created.single;
@@ -135,6 +229,11 @@ void main() {
     expect(cursor(), isNot(SystemMouseCursors.none));
     await mouse.moveTo(tester.getCenter(find.byTooltip('退出全屏').first));
     await tester.pump(const Duration(seconds: 4));
+    expect(controlsOpacity(tester), 0, reason: '鼠标停在控制栏上不动，超时也应隐藏');
+    expect(cursor(), SystemMouseCursors.none);
+    // 移动鼠标重新唤出控制栏后，按钮仍可正常点击。
+    await mouse.moveTo(tester.getCenter(find.byTooltip('清晰度').first));
+    await tester.pump();
     expect(controlsOpacity(tester), 1);
     await tester.tap(find.byTooltip('清晰度').first);
     await tester.pumpAndSettle();
@@ -164,6 +263,75 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 4));
     expect(cursor(), SystemMouseCursors.none);
+  }, variant: TargetPlatformVariant({
+    TargetPlatform.windows,
+    TargetPlatform.macOS,
+    TargetPlatform.linux,
+  }));
+
+  testWidgets('触屏点按全屏按钮后控制层超时自动隐藏', (tester) async {
+    const channel = MethodChannel('window_manager');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => true);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await pumpPlayer(tester);
+    await created.single.play();
+    await tester.pump();
+    // tester.tap 默认使用触屏指针，模拟触屏点按底部全屏按钮。
+    await tester.tap(find.byTooltip('全屏').first);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('退出全屏'), findsWidgets);
+
+    // 合成鼠标停在控制栏区域不动，不应冻结自动隐藏计时。
+    final Offset position = tester.getCenter(find.byTooltip('退出全屏').first);
+    final TestGesture mouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+    );
+    await mouse.addPointer(location: position - const Offset(4, 0));
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(position);
+    await tester.pump(const Duration(seconds: 4));
+    expect(controlsOpacity(tester), 0);
+  }, variant: TargetPlatformVariant({
+    TargetPlatform.windows,
+    TargetPlatform.macOS,
+    TargetPlatform.linux,
+  }));
+
+  testWidgets('按住画面超过自动隐藏时间时控制层不隐藏', (tester) async {
+    await pumpPlayer(tester);
+    await created.single.play();
+    await tester.pump();
+    expect(controlsOpacity(tester), 1);
+
+    final TestGesture gesture = await tester.startGesture(
+      const Offset(640, 300),
+    );
+    await tester.pump(const Duration(seconds: 4));
+    expect(controlsOpacity(tester), 1, reason: '按压期间不自动隐藏控制层');
+    await gesture.cancel();
+    await tester.pump(const Duration(seconds: 4));
+    expect(controlsOpacity(tester), 0, reason: '松手/取消后恢复自动隐藏');
+  });
+
+  testWidgets('桌面播放中退出全屏后控制层仍会超时隐藏', (tester) async {
+    const channel = MethodChannel('window_manager');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => true);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await pumpPlayer(tester);
+    await created.single.play();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 4));
+    expect(controlsOpacity(tester), 0);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(controlsOpacity(tester), 1);
+    await tester.pump(const Duration(seconds: 4));
+    expect(controlsOpacity(tester), 0);
   }, variant: TargetPlatformVariant({
     TargetPlatform.windows,
     TargetPlatform.macOS,

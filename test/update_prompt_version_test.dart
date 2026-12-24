@@ -21,8 +21,8 @@ void _cacheRelease(UpdateChannel channel, String version) {
 void main() {
   for (final channel in UpdateChannel.values) {
     testWidgets('${channel.label}：启动时已安装的版本不再提示，下一版仍会弹窗', (tester) async {
-      const current = '1.10.1';
-      const next = '1.10.2';
+      const current = '1.10.3';
+      const next = '1.10.4';
       updateChannelNotifier.value = channel;
       await tester.pumpWidget(const MaterialApp(home: Scaffold()));
       final context = tester.element(find.byType(Scaffold));
