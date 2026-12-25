@@ -1550,19 +1550,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!mounted || (width == _videoWidth && height == _videoHeight)) {
       return;
     }
-    if (_miniPlayer &&
-        width > 0 &&
-        height > 0 &&
-        (_videoWidth <= 0 ||
-            _videoHeight <= 0 ||
-            (height > width) != (_videoHeight > _videoWidth))) {
-      unawaited(
-        _miniPlayerChannel
-            .invokeMethod<void>('setOrientation', height > width)
-            .catchError((Object error) {
-              debugPrint('mini player resize error: $error');
-            }),
-      );
+    if (_miniPlayer && width > 0 && height > 0) {
+      // 先同步比例再换向，原生换向时即用新比例钳制窗口。
+      unawaited(_syncMiniPlayerAspectRatio(width / height));
+      if (_videoWidth <= 0 ||
+          _videoHeight <= 0 ||
+          (height > width) != (_videoHeight > _videoWidth)) {
+        unawaited(
+          _miniPlayerChannel
+              .invokeMethod<void>('setOrientation', height > width)
+              .catchError((Object error) {
+                debugPrint('mini player resize error: $error');
+              }),
+        );
+      }
     }
     if (notify) {
       setState(() {
@@ -2611,6 +2612,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
   }
 
+  /// 把视频宽高比同步给桌面小窗，让原生按画面比例钳制窗口、消除黑边。
+  /// Windows 与 macOS 原生均实现了 `setAspectRatio`。
+  Future<void> _syncMiniPlayerAspectRatio(double aspect) async {
+    if (!_miniPlayerSupported || !(aspect > 0) || !aspect.isFinite) return;
+    try {
+      await _miniPlayerChannel.invokeMethod<void>('setAspectRatio', aspect);
+    } catch (error) {
+      debugPrint('mini player aspect ratio error: $error');
+    }
+  }
+
   Future<void> _toggleMiniPlayer() async {
     if (_windowBusy) return;
     _windowBusy = true;
@@ -2621,6 +2633,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _disposePreload();
         // 旋转生效时先进小窗，主窗口视图会被搬走，方向先还原。
         _resetScreenRotationIfAny();
+        // 先同步视频比例，让 enter 建窗时即按画面比例定位，避免瞬时黑边。
+        if (_videoWidth > 0 && _videoHeight > 0) {
+          await _syncMiniPlayerAspectRatio(_videoWidth / _videoHeight);
+        }
       }
       // macOS 从全屏进小窗：原生 enter 里先退全屏、等过渡结束再搬视图，
       // 这里先记住来源态，退小窗后补回全屏（见 [_miniWasFullscreen]）。

@@ -4,26 +4,88 @@
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 #include <windowsx.h>
+#include <dwmapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 
 #include "caption_pin.h"
 #include "flutter/generated_plugin_registrant.h"
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWCP_DONOTROUND
+#define DWMWCP_DONOTROUND 1
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_COLOR_NONE
+#define DWMWA_COLOR_NONE 0xFFFFFFFE
+#endif
+
+namespace {
+// Start with a 480dp long edge and keep the short edge >= 180dp so the
+// controls stay usable; on 1080p+ desktops 16:9 -> 480x270, 9:16 -> 270x480.
+constexpr LONG kMiniLongEdge = 480;
+constexpr LONG kMiniMinShortEdge = 180;
+constexpr int kMiniMargin = 16;
+// Non-client resize band on left/right/bottom, hardcoded 8px.
+// The DWM invisible drag border is 8px.
+constexpr LONG kFrameInset = 8;
+
+// Physical window bounds <-> Flutter client bounds (video display area).
+SIZE WindowSizeForClient(SIZE client) {
+  return {client.cx + 2 * kFrameInset, client.cy + kFrameInset};
+}
+
+SIZE ClientSizeForWindow(SIZE window) {
+  return {std::max<LONG>(1, window.cx - 2 * kFrameInset),
+          std::max<LONG>(1, window.cy - kFrameInset)};
+}
+
+double EffectiveAspect(double aspect, bool portrait) {
+  return aspect > 0.0 ? aspect : (portrait ? 9.0 / 16.0 : 16.0 / 9.0);
+}
+
+// Derive client (video) size from the long edge and video aspect.
+SIZE AspectSize(double aspect, LONG long_edge) {
+  const LONG other = static_cast<LONG>(std::lround(
+      aspect >= 1.0 ? long_edge / aspect : long_edge * aspect));
+  return aspect >= 1.0
+             ? SIZE{long_edge, std::max<LONG>(1, other)}
+             : SIZE{std::max<LONG>(1, other), long_edge};
+}
+
+SIZE MinSizeForAspect(double aspect, UINT dpi) {
+  const LONG short_edge = MulDiv(kMiniMinShortEdge, dpi, 96);
+  return AspectSize(aspect, static_cast<LONG>(std::lround(
+      aspect >= 1.0 ? short_edge * aspect : short_edge / aspect)));
+}
+
+SIZE FitToBounds(SIZE size, LONG max_w, LONG max_h) {
+  const double scale = std::min({1.0, static_cast<double>(max_w) / size.cx,
+                                 static_cast<double>(max_h) / size.cy});
+  if (scale >= 1.0) return size;
+  return {std::max<LONG>(1, static_cast<LONG>(std::lround(size.cx * scale))),
+          std::max<LONG>(1, static_cast<LONG>(std::lround(size.cy * scale)))};
+}
+}  // namespace
 
 // Host the existing Flutter view in a second HWND. Windows retains both the
 // main window's snap layout and the normal bounds it will use when unsnapped.
 class MiniPlayerWindow : public Win32Window {
  public:
   MiniPlayerWindow(Win32Window& main_window, flutter::FlutterEngine& engine)
-      : main_window_(main_window), engine_(engine) {
-    SetMinimumSize({208, 156});
-  }
+      : main_window_(main_window), engine_(engine) {}
 
   bool Enter(bool portrait) {
     if (GetHandle()) return true;
     in_size_move_ = false;
     pending_orientation_.reset();
+    if (aspect_ratio_ > 0.0) portrait = aspect_ratio_ < 1.0;
     if (!Place(portrait)) return false;
     if (!main_window_.TransferChildContent(*this)) {
       Destroy();
@@ -45,36 +107,70 @@ class MiniPlayerWindow : public Win32Window {
 
   bool SetOrientation(bool portrait) {
     if (!GetHandle()) return true;
-    if (in_size_move_ || IsIconic(GetHandle())) {
-      pending_orientation_ = portrait;
-      return true;
-    }
-    pending_orientation_.reset();
-    return portrait == portrait_ || Place(portrait);
+    if (aspect_ratio_ > 0.0) portrait = aspect_ratio_ < 1.0;
+    return ApplyOrientation(portrait);
+  }
+
+  /// Update the video aspect ratio and immediately clamp the window size.
+  bool SetAspectRatio(double aspect) {
+    if (!(aspect > 0.0) || !std::isfinite(aspect)) return false;
+    aspect_ratio_ = aspect;
+    return !GetHandle() || ApplyOrientation(aspect < 1.0, true);
   }
 
  protected:
+  bool OnCreate() override {
+    ApplyFrameStyle();
+    SetWindowPos(GetHandle(), nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+    return true;
+  }
+
   LRESULT MessageHandler(HWND hwnd, UINT message, WPARAM wparam,
                          LPARAM lparam) noexcept override {
-    // The mini window has no native caption, and its center/bottom is often
-    // covered by playback controls. Keep a native drag strip on top so the
-    // window can still be moved while paused or when controls stay visible.
+    // window_manager's TitleBarStyle.hidden: keep a fixed native non-client
+    // resize band on left/right/bottom, drop the top caption.
+    if (message == WM_NCCALCSIZE && wparam == TRUE) {
+      auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+      params->rgrc[0].right -= kFrameInset;
+      params->rgrc[0].bottom -= kFrameInset;
+      params->rgrc[0].left += kFrameInset;
+      return 0;
+    }
+    if (message == WM_NCACTIVATE) {
+      return 1;
+    }
+    // Keep a native drag strip on the top band (d07a89b): while paused or when
+    // controls stay visible, the center/bottom is covered by playback buttons,
+    // so the Flutter gesture channel alone is unreliable. Only apply it to
+    // HTCLIENT hits so the native NC resize bands and corners win; reserve the
+    // 8px top corners for resizing and the top-right restore button.
     if (message == WM_NCHITTEST) {
-      LRESULT hit = Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+      const LRESULT hit =
+          Win32Window::MessageHandler(hwnd, message, wparam, lparam);
       if (hit == HTCLIENT) {
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        RECT client{};
-        if (ScreenToClient(hwnd, &pt) && GetClientRect(hwnd, &client)) {
+        RECT window{};
+        if (GetWindowRect(hwnd, &window)) {
           const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
           const LONG strip = MulDiv(24, dpi, 96);
+          const LONG corner = kFrameInset;
           const LONG buttons = MulDiv(52, dpi, 96);
-          if (pt.y >= 0 && pt.y < strip && pt.x >= 0 &&
-              pt.x < client.right - buttons) {
+          const LONG x = pt.x - window.left;
+          const LONG y = pt.y - window.top;
+          if (y >= 0 && y < strip && x >= corner &&
+              x < (window.right - window.left) - buttons) {
             return HTCAPTION;
           }
         }
       }
       return hit;
+    }
+    if (message == WM_SIZING) {
+      ClampSizingRect(static_cast<UINT>(wparam),
+                      reinterpret_cast<RECT*>(lparam));
+      return TRUE;
     }
     if (message == WM_CLOSE) {
       PostMessage(main_window_.GetHandle(), WM_CLOSE, wparam, lparam);
@@ -82,11 +178,14 @@ class MiniPlayerWindow : public Win32Window {
     }
     if (message == WM_ENTERSIZEMOVE) in_size_move_ = true;
     if (message == WM_EXITSIZEMOVE) {
+      if (aspect_ratio_ > 0.0) portrait_ = aspect_ratio_ < 1.0;
       RECT rect{};
       if (GetWindowRect(hwnd, &rect)) {
         const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
-        sizes_[portrait_] = {MulDiv(rect.right - rect.left, 96, dpi),
-                             MulDiv(rect.bottom - rect.top, 96, dpi)};
+        const SIZE client = ClientSizeForWindow(
+            {rect.right - rect.left, rect.bottom - rect.top});
+        sizes_[portrait_] = {MulDiv(client.cx, 96, dpi),
+                             MulDiv(client.cy, 96, dpi)};
       }
       in_size_move_ = false;
     }
@@ -95,10 +194,30 @@ class MiniPlayerWindow : public Win32Window {
       SetOrientation(*pending_orientation_);
     }
     engine_.ProcessExternalWindowMessage(hwnd, message, wparam, lparam);
-    return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+    const LRESULT result =
+        Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+    if (message == WM_DWMCOLORIZATIONCOLORCHANGED ||
+        message == WM_SETTINGCHANGE) {
+      ApplyFrameStyle();
+    }
+    return result;
   }
 
  private:
+  void ApplyFrameStyle() {
+    const HWND hwnd = GetHandle();
+    if (!hwnd) return;
+    // Win11 removes the border; Win10 uses dark mode DWM border line.
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+                          sizeof(dark));
+    const DWORD corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner,
+                          sizeof(corner));
+    const COLORREF border = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
+  }
+
   bool Place(bool portrait) {
     HWND hwnd = GetHandle();
     HMONITOR monitor = MonitorFromWindow(hwnd ? hwnd : main_window_.GetHandle(),
@@ -111,13 +230,21 @@ class MiniPlayerWindow : public Win32Window {
       return false;
     }
     const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-    const int margin = MulDiv(16, dpi, 96);
+    const LONG margin = MulDiv(kMiniMargin, dpi, 96);
     const RECT& work = info.rcWork;
-    const SIZE size = sizes_[portrait];
-    const LONG width = std::min<LONG>(
-        MulDiv(size.cx, dpi, 96), std::max<LONG>(1, work.right - work.left - 2 * margin));
-    const LONG height = std::min<LONG>(
-        MulDiv(size.cy, dpi, 96), std::max<LONG>(1, work.bottom - work.top - 2 * margin));
+    const double aspect = EffectiveAspect(aspect_ratio_, portrait);
+    // Keep the user's long edge and derive the client (video) size from the
+    // aspect, then fit it into the monitor work area.
+    const SIZE base = sizes_[portrait ? 1 : 0];
+    const LONG long_edge = MulDiv(portrait ? base.cy : base.cx, dpi, 96);
+    const SIZE max_client = ClientSizeForWindow(
+        {std::max<LONG>(1, work.right - work.left - 2 * margin),
+         std::max<LONG>(1, work.bottom - work.top - 2 * margin)});
+    const SIZE client =
+        FitToBounds(AspectSize(aspect, long_edge), max_client.cx, max_client.cy);
+    const SIZE window = WindowSizeForClient(client);
+    const LONG width = window.cx;
+    const LONG height = window.cy;
     const LONG x = hwnd ? std::clamp(current.left, work.left, work.right - width)
                         : work.right - width - margin;
     const LONG y = hwnd ? std::clamp(current.top, work.top, work.bottom - height)
@@ -135,12 +262,90 @@ class MiniPlayerWindow : public Win32Window {
     return true;
   }
 
+  bool ApplyOrientation(bool portrait, bool force = false) {
+    if (in_size_move_ || IsIconic(GetHandle())) {
+      pending_orientation_ = portrait;
+      return true;
+    }
+    pending_orientation_.reset();
+    return (!force && portrait == portrait_) || Place(portrait);
+  }
+
+  /// WM_SIZING: clamp the dragged rect to the video aspect, anchoring the
+  /// non-dragged edges and staying within the monitor work area.
+  void ClampSizingRect(UINT edge, RECT* rect) {
+    const HWND hwnd = GetHandle();
+    const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+    const double aspect = EffectiveAspect(aspect_ratio_, portrait_);
+    const SIZE min = MinSizeForAspect(aspect, dpi);
+    const SIZE min_window = WindowSizeForClient(min);
+
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    const bool has_work =
+        GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                       &info) != FALSE;
+    SIZE max_client = {LONG_MAX, LONG_MAX};
+    if (has_work) {
+      const LONG margin = MulDiv(kMiniMargin, dpi, 96);
+      const SIZE max_window = {
+          std::max<LONG>(min_window.cx,
+                         info.rcWork.right - info.rcWork.left - 2 * margin),
+          std::max<LONG>(min_window.cy,
+                         info.rcWork.bottom - info.rcWork.top - 2 * margin)};
+      max_client = ClientSizeForWindow(max_window);
+    }
+
+    const SIZE dragged = ClientSizeForWindow(
+        {rect->right - rect->left, rect->bottom - rect->top});
+    LONG width;
+    LONG height;
+    if (edge == WMSZ_TOP || edge == WMSZ_BOTTOM) {
+      height = std::clamp(dragged.cy, min.cy, max_client.cy);
+      width = std::clamp(static_cast<LONG>(std::lround(height * aspect)),
+                         min.cx, max_client.cx);
+      height = std::max<LONG>(
+          min.cy, static_cast<LONG>(std::lround(width / aspect)));
+    } else {
+      width = std::clamp(dragged.cx, min.cx, max_client.cx);
+      height = std::clamp(static_cast<LONG>(std::lround(width / aspect)),
+                          min.cy, max_client.cy);
+      width = std::max<LONG>(
+          min.cx, static_cast<LONG>(std::lround(height * aspect)));
+    }
+
+    const SIZE outer = WindowSizeForClient({width, height});
+    if (edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT)
+      rect->left = rect->right - outer.cx;
+    else
+      rect->right = rect->left + outer.cx;
+    if (edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT)
+      rect->top = rect->bottom - outer.cy;
+    else
+      rect->bottom = rect->top + outer.cy;
+
+    if (has_work) {
+      const RECT& work = info.rcWork;
+      const LONG dx =
+          rect->right > work.right
+              ? work.right - rect->right
+              : (rect->left < work.left ? work.left - rect->left : 0);
+      const LONG dy =
+          rect->bottom > work.bottom
+              ? work.bottom - rect->bottom
+              : (rect->top < work.top ? work.top - rect->top : 0);
+      OffsetRect(rect, dx, dy);
+    }
+  }
+
   Win32Window& main_window_;
   flutter::FlutterEngine& engine_;
   bool portrait_ = false;
   bool in_size_move_ = false;
+  double aspect_ratio_ = 0.0;
   std::optional<bool> pending_orientation_;
-  SIZE sizes_[2] = {{384, 216}, {216, 384}};
+  SIZE sizes_[2] = {AspectSize(16.0 / 9.0, kMiniLongEdge),
+                    AspectSize(9.0 / 16.0, kMiniLongEdge)};
 };
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -177,6 +382,9 @@ bool FlutterWindow::OnCreate() {
       const bool portrait = std::get<bool>(*call.arguments());
       ok = call.method_name() == "enter" ? mini_player_->Enter(portrait)
                                          : mini_player_->SetOrientation(portrait);
+    } else if (call.method_name() == "setAspectRatio" && call.arguments() &&
+               std::holds_alternative<double>(*call.arguments())) {
+      ok = mini_player_->SetAspectRatio(std::get<double>(*call.arguments()));
     } else if (call.method_name() == "exit") {
       ok = mini_player_->Exit();
     } else if (call.method_name() == "drag" && mini_player_->GetHandle()) {

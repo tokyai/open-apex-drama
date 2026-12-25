@@ -10,7 +10,8 @@ import FlutterMacOS
 ///
 /// 通道 `apexduanju/mini_player` 的方法与 Windows 语义一致：
 /// `enter(bool portrait)` / `exit` / `setOrientation(bool portrait)` /
-/// `drag`。失败统一回 `window` 错误码，Dart 捕获后回滚 `_miniPlayer`。
+/// `setAspectRatio(double aspect)` / `drag`。失败统一回 `window` 错误码，
+/// Dart 捕获后回滚 `_miniPlayer`。
 ///
 /// 与 Windows 的一点结构差异：Windows 的全屏只是无边框窗口，主窗口带着
 /// 全屏态隐藏即可；macOS 的原生全屏是独立 Space（window_manager 走
@@ -28,12 +29,15 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
   private var miniWindow: NSWindow?
 
   /// 小窗当前是否竖屏；横竖各记一份用户缩放过的小窗尺寸（与 Windows
-  /// `sizes_[2]` 同一下标约定，初始 384×216 / 216×384）。
+  /// `sizes_[2]` 同一下标约定，初始长边 480，比例按视频宽高比钳制）。
   private var portrait = false
   private var sizes: [NSSize] = [
-    NSSize(width: 384, height: 216),
-    NSSize(width: 216, height: 384),
+    NSSize(width: 480, height: 270),
+    NSSize(width: 270, height: 480),
   ]
+
+  /// 视频宽高比（宽 / 高）；0 表示尚未收到，按横/竖屏默认比例兜底。
+  private var aspectRatio: CGFloat = 0
 
   /// 拖动缩放 / 最小化期间收到的 setOrientation 先挂起，结束后再应用
   /// （与 Windows 的 pending_orientation_ 同构）。全屏进小窗时原生先退
@@ -92,6 +96,20 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
             message: "Could not change mini player mode",
             details: nil))
         }
+      case "setAspectRatio":
+        guard let aspect = call.arguments as? Double,
+              aspect.isFinite, aspect > 0 else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        if manager.setAspectRatio(CGFloat(aspect)) {
+          result(nil)
+        } else {
+          result(FlutterError(
+            code: "window",
+            message: "Could not change mini player aspect ratio",
+            details: nil))
+        }
       case "drag":
         manager.startDrag()
         result(nil)
@@ -112,7 +130,7 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
       completion(false)
       return
     }
-    self.portrait = portrait
+    self.portrait = effectivePortrait(portrait)
     if main.styleMask.contains(.fullScreen) {
       main.toggleFullScreen(nil)
       // 过渡约 0.4s，2s 超时兜底：宁可退到一半的窗口态开小窗，也不把
@@ -136,8 +154,9 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
       completion(false)
       return
     }
+    let frame = miniFrame(portrait: portrait, current: nil)
     let mini = NSWindow(
-      contentRect: miniFrame(portrait: portrait, current: nil),
+      contentRect: frame,
       styleMask: [.borderless, .resizable],
       backing: .buffered,
       defer: false)
@@ -148,7 +167,7 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
     mini.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     mini.isMovable = false
     mini.isMovableByWindowBackground = false
-    mini.minSize = NSSize(width: 208, height: 156)
+    applyAspect(to: mini)
     mini.backgroundColor = .black
     mini.isRestorable = false
     mini.tabbingMode = .disallowed
@@ -160,6 +179,10 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
     main.contentViewController = nil
     mini.contentViewController = controller
     miniWindow = mini
+    // 赋值 contentViewController 时 AppKit 会按控制器视图的旧尺寸改写窗口
+    // frame（首次进入时视图仍是主窗口大小），导致首次打开小窗尺寸偏大并
+    // 向右下溢出屏幕；挂载完成后按预计算的目标 frame 复位尺寸与位置。
+    mini.setFrame(frame, display: false)
     main.orderOut(nil)
     mini.makeKeyAndOrderFront(nil)
     completion(true)
@@ -188,15 +211,67 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
   // MARK: - 尺寸 / 拖动
 
   private func setOrientation(portrait: Bool) -> Bool {
-    self.portrait = portrait
+    let target = effectivePortrait(portrait)
+    self.portrait = target
     guard let mini = miniWindow else { return true }
     if mini.inLiveResize || mini.isMiniaturized {
-      pendingOrientation = portrait
+      pendingOrientation = target
       return true
     }
     pendingOrientation = nil
-    mini.setFrame(miniFrame(portrait: portrait, current: mini.frame), display: true)
+    mini.setFrame(miniFrame(portrait: target, current: mini.frame), display: true)
     return true
+  }
+
+  /// 更新视频宽高比并立即按新比例调整小窗尺寸。
+  private func setAspectRatio(_ aspect: CGFloat) -> Bool {
+    guard aspect.isFinite, aspect > 0 else { return false }
+    aspectRatio = aspect
+    let target = aspect < 1
+    self.portrait = target
+    guard let mini = miniWindow else { return true }
+    applyAspect(to: mini)
+    if mini.inLiveResize || mini.isMiniaturized {
+      pendingOrientation = target
+      return true
+    }
+    pendingOrientation = nil
+    mini.setFrame(miniFrame(portrait: target, current: mini.frame), display: true)
+    return true
+  }
+
+  private func effectiveAspect(portrait: Bool) -> CGFloat {
+    aspectRatio > 0 ? aspectRatio : (portrait ? 9.0 / 16.0 : 16.0 / 9.0)
+  }
+
+  private func effectivePortrait(_ portrait: Bool) -> Bool {
+    aspectRatio > 0 ? aspectRatio < 1 : portrait
+  }
+
+  private func applyAspect(to window: NSWindow) {
+    let aspect = effectiveAspect(portrait: portrait)
+    // AppKit 原生约束实时缩放保持内容比例，无需每帧回调。
+    window.contentAspectRatio = NSSize(width: aspect, height: 1)
+    window.minSize = minSizeForAspect(aspect)
+  }
+
+  private func aspectSize(aspect: CGFloat, longEdge: CGFloat) -> NSSize {
+    if aspect >= 1 {
+      return NSSize(
+        width: longEdge,
+        height: max(1, (longEdge / aspect).rounded()))
+    }
+    return NSSize(
+      width: max(1, (longEdge * aspect).rounded()),
+      height: longEdge)
+  }
+
+  private func minSizeForAspect(_ aspect: CGFloat) -> NSSize {
+    let shortEdge: CGFloat = 180
+    let longEdge = aspect >= 1
+      ? (shortEdge * aspect).rounded()
+      : (shortEdge / aspect).rounded()
+    return aspectSize(aspect: aspect, longEdge: longEdge)
   }
 
   private func startDrag() {
@@ -212,12 +287,20 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
   private func miniFrame(portrait: Bool, current: NSRect?) -> NSRect {
     let screen = miniWindow?.screen ?? mainWindow?.screen ?? NSScreen.main
     guard let visible = screen?.visibleFrame else {
-      return current ?? NSRect(x: 0, y: 0, width: 384, height: 216)
+      return current ?? NSRect(x: 0, y: 0, width: 480, height: 270)
     }
     let margin: CGFloat = 16
-    let size = sizes[portrait ? 1 : 0]
-    let width = min(size.width, max(1, visible.width - margin * 2))
-    let height = min(size.height, max(1, visible.height - margin * 2))
+    let aspect = effectiveAspect(portrait: portrait)
+    let base = sizes[portrait ? 1 : 0]
+    let maxW = max(1, visible.width - margin * 2)
+    let maxH = max(1, visible.height - margin * 2)
+    let longEdge = portrait ? base.height : base.width
+    let edge = min(
+      longEdge,
+      aspect >= 1 ? min(maxW, maxH * aspect) : min(maxH, maxW / aspect))
+    let size = aspectSize(aspect: aspect, longEdge: max(1, edge))
+    let width = size.width
+    let height = size.height
     if let current = current {
       return NSRect(
         x: max(visible.minX, min(current.minX, visible.maxX - width)),
