@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安装与使用说明
+    url: https://github.com/Sxuan-Coder/open-apex-drama#readme
+    about: 各平台安装、签名与常见说明先看 README，不确定再提 Issue

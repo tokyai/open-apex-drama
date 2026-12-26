@@ -5,6 +5,7 @@ import 'package:apexduanju/data/repository/mock_repositories.dart';
 import 'package:apexduanju/data/repository/repositories.dart';
 import 'package:apexduanju/models/playback.dart';
 import 'package:apexduanju/player/player_environment.dart';
+import 'package:apexduanju/player/video_output.dart';
 import 'package:apexduanju/providers/data_providers.dart';
 import 'package:apexduanju/screens/player_screen.dart';
 import 'package:apexduanju/theme/app_theme.dart';
@@ -146,14 +147,31 @@ void main() {
     expect(can(stream(url: '')), isFalse, reason: '空地址无 uri 时不可暖');
   });
 
-  test('无缝预加载平台门禁：桌面开启，安卓与 iOS 不开', () {
-    // 安卓真机验证结论（issue #150 二轮）：纹理路提升的播放器整集停在
-    // vo=gpu + hwdec=no 软解（CPU ~92%），直开 embed 硬解仅 ~35%，故关闭。
-    expect(seamlessPreloadEnabledForPlatform(TargetPlatform.android), isFalse);
+  test('无缝预加载平台门禁：安卓与桌面开启，iOS 不开', () {
+    // 安卓改走与主播放器同款的 embed 硬解配置建第二路（issue #149+#150），
+    // 提升后不再整集软解；运行时探针兜底见硬解判定用例。
+    expect(seamlessPreloadEnabledForPlatform(TargetPlatform.android), isTrue);
     expect(seamlessPreloadEnabledForPlatform(TargetPlatform.windows), isTrue);
     expect(seamlessPreloadEnabledForPlatform(TargetPlatform.macOS), isTrue);
     expect(seamlessPreloadEnabledForPlatform(TargetPlatform.linux), isTrue);
     expect(seamlessPreloadEnabledForPlatform(TargetPlatform.iOS), isFalse);
+  });
+
+  test('预加载输出模式：安卓用 embed 硬解配置，其余平台保持 texture', () {
+    expect(preloadOutputModeForPlatform(TargetPlatform.android), VideoOutputMode.embed);
+    expect(preloadOutputModeForPlatform(TargetPlatform.windows), VideoOutputMode.texture);
+    expect(preloadOutputModeForPlatform(TargetPlatform.macOS), VideoOutputMode.texture);
+    expect(preloadOutputModeForPlatform(TargetPlatform.linux), VideoOutputMode.texture);
+    expect(preloadOutputModeForPlatform(TargetPlatform.iOS), VideoOutputMode.texture);
+  });
+
+  test('硬解探针判定：软解 no 判不可接受，硬解名与未知放行', () {
+    expect(hardDecodeAccepted('mediacodec'), isTrue);
+    expect(hardDecodeAccepted('mediacodec-copy'), isTrue);
+    expect(hardDecodeAccepted('auto-safe'), isTrue);
+    expect(hardDecodeAccepted('no'), isFalse);
+    expect(hardDecodeAccepted(null), isTrue, reason: '读不到属性不误杀');
+    expect(hardDecodeAccepted(''), isTrue, reason: '空值不误判');
   });
 
   test('安卓预加载首帧就绪：尺寸与时长都到位才算备好', () {

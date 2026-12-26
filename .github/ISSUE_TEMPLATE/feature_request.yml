@@ -1,0 +1,65 @@
+name: 功能建议
+description: 希望新增的功能或对现有功能的改进想法
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 提交前请先确认
+        - 已搜索现有「功能建议」类 Issue，避免重复（同一建议已有 Issue 时请在原 Issue 下评论补充）。
+        - 只描述一个建议；多个想法请分别提交。
+        - 请说明要解决的使用场景，而不是只写功能名。
+  - type: checkboxes
+    id: platform
+    attributes:
+      label: 希望覆盖的平台（可多选，可不填）
+      options:
+        - label: Android（手机 / 平板）
+        - label: Android TV / 电视盒子
+        - label: iOS / iPadOS
+        - label: Windows
+        - label: macOS
+        - label: Linux
+        - label: 所有平台
+    validations:
+      required: false
+  - type: dropdown
+    id: module
+    attributes:
+      label: 相关模块
+      options:
+        - 播放器（控制栏、倍速、手势、锁屏、全屏、小窗）
+        - 首页 / 详情页 / 选集
+        - 搜索 / 分类 / 榜单
+        - 投屏（DLNA）
+        - 历史 / 收藏 / WebDAV 同步
+        - 下载 / 离线缓存
+        - 检查更新
+        - 外观 / 主题 / 设置
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景与要解决的问题
+      description: 你在什么情况下遇到了不便？现在是怎么绕过去的？
+      placeholder: 例：晚上在电视上看剧时经常误触暂停，希望……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的行为
+      description: 希望这个功能具体怎么运作（触发方式、默认行为、是否需要开关等）。
+      placeholder: 例：长按画面出现倍速菜单，松手恢复……
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 已尝试的替代方案（如有）
+      description: 有没有现成的设置或别的 App 做法可以参考？可附截图或链接说明。
+    validations:
+      required: false

@@ -1,0 +1,49 @@
+name: 使用问题 / 答疑
+description: 安装、签名、更新、同步设置等使用上的疑问（不是缺陷、不是新功能）
+title: "[Question] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 先看看这些地方可能已有答案
+        - 安装与各平台说明：仓库 README
+        - iOS 侧载与签名：README 中的 iOS 安装章节
+        - 更新失败：确认已在 `updates.json` 覆盖的版本范围内，并查看检查更新页的提示
+        - 如果是播放不出、黑屏、闪退等问题，请改用「Bug 反馈」模板，那里需要版本和复现步骤。
+        - 不要粘贴账号密码、token、私钥等凭据。
+  - type: checkboxes
+    id: platform
+    attributes:
+      label: 平台（可多选）
+      options:
+        - label: Android（手机 / 平板）
+        - label: Android TV / 电视盒子
+        - label: iOS / iPadOS
+        - label: Windows
+        - label: macOS
+        - label: Linux
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本与安装方式
+      description: 如 v1.9.2，官方 Release 包 / 自签 IPA（巨魔、SideStore 等）/ 源码构建。
+      placeholder: 例：v1.9.2，iOS 巨魔安装的历史签 IPA
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: 你想问的问题
+      description: 当前状态是什么、目标是什么、卡在哪一步。
+      placeholder: 例：想把 WebDAV 同步到家里 NAS，但不知道应用密码在哪设置……
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: 已尝试的方法
+      description: 写清看过哪些说明、试过什么操作、报错原文（如有，记得抹掉凭据）。
+    validations:
+      required: false

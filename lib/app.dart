@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:foldable/foldable.dart';
 
 import 'app_state/appearance.dart';
 import 'app_state/project_info.dart';
@@ -37,14 +38,53 @@ class ApexApp extends StatelessWidget {
         // 统一绘制焦点评标：这套界面按触屏设计，InkWell 的焦点高亮会被
         // 不透明封面图盖住，远程操作时完全看不出当前在哪。
         // 旋转画面包在最外层（含 Navigator）：根导航器的弹层要一起转。
-        builder: (BuildContext context, Widget? child) => ScreenRotationScope(
-          // 只有安卓需要伪横屏的安全区轮转；桌面/iOS 维持原样（issue #160）。
-          rotateInsets:
-              !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
-          child: FocusRingOverlay(child: child ?? const SizedBox.shrink()),
+        // 折痕桥接同理必须在 builder 内：挂 MaterialApp 外面时框架自建的
+        // MediaQuery 会按 view.displayFeatures 覆盖掉桥接发布的值。
+        builder: (BuildContext context, Widget? child) => FoldableScope(
+          child: ScreenRotationScope(
+            // 只有安卓需要伪横屏的安全区轮转；桌面/iOS 维持原样（issue #160）。
+            rotateInsets:
+                !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+            child: FocusRingOverlay(child: child ?? const SizedBox.shrink()),
+          ),
         ),
         home: const AppShell(),
       ),
+    );
+  }
+}
+
+/// 折痕桥接层：只能挂在 MaterialApp.builder 内（Navigator 之上、框架
+/// MediaQuery 之下），挂外面会被 [MediaQueryData.fromView] 覆盖。
+/// 非 iOS 平台没有折痕插件，直接透传，免去桌面拖窗时无谓的通道调用。
+class FoldableScope extends StatelessWidget {
+  const FoldableScope({
+    super.key,
+    required this.child,
+    this.platform,
+    this.debugData,
+  });
+
+  final Widget child;
+
+  /// 透传给 [FoldableProvider.platform]，仅测试注入。
+  final FoldablePlatform? platform;
+
+  /// 透传给 [FoldableProvider.debugData]，仅测试注入。
+  final Stream<FoldableData>? debugData;
+
+  @override
+  Widget build(BuildContext context) {
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      return child;
+    }
+    // full：半折时把折痕发布为 displayFeature，框架自动让对话框/底部弹层
+    // 避开折痕；包内不变式保证展平与合盖时不发布，常规设备无影响。
+    return FoldableProvider(
+      bridgeMode: DisplayFeatureBridgeMode.full,
+      platform: platform,
+      debugData: debugData,
+      child: child,
     );
   }
 }

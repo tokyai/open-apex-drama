@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
@@ -276,6 +277,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 黑帧回退重建进行中（单飞）：期间拒绝切清晰度，避免两条重建链并发。
   bool _textureBlackRebuilding = false;
+
+  /// 主视频层的捕获边界：黑帧判定截呈现层（用户真正看到的画面），而不是
+  /// `player.screenshot()` 的解码帧——后者在呈现黑屏时仍能截到画面，会漏判。
+  final GlobalKey _videoLayerBoundaryKey = GlobalKey();
 
   /// Windows 和 Android 共用片尾窗口，其余桌面平台保留 8 秒窗口。
   Duration get _preloadLead =>
@@ -741,10 +746,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 定时关闭的退页只执行一次（completed 流事件与到点回调可能先后到达）。
   bool _sleepTimerClosing = false;
 
-  /// 当前是否横屏全屏布局（全屏请求或物理旋转任一成立）。
-  bool get _isWideLayout =>
-      _isFullscreen ||
-      MediaQuery.orientationOf(context) == Orientation.landscape;
+  /// 当前是否宽幅布局（全屏请求或窗口本身宽于高）。
+  /// 不用 MediaQuery.orientationOf：折叠屏内屏可能不遵守声明方向而缩放应用，
+  /// 方向与窗口形状对不上时应以形状为准（Apple 的 Duo 适配要求）。
+  bool get _isWideLayout {
+    final Size size = MediaQuery.sizeOf(context);
+    return _isFullscreen || size.width > size.height;
+  }
 
   /// 全屏按钮图标/文案所依据的全屏态。
   ///
@@ -799,8 +807,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 返回前把方向与系统栏恢复成竖屏态，并等系统真正转回竖屏。
   ///
-  /// 轮询 MediaQuery 方向（最多 1.2 秒），旋转完成后再留两帧让详情页
-  /// 先完成竖屏布局，pop 时它就是以竖屏姿态接住转场，不再有横屏帧。
+  /// 轮询窗口形状（最多 1.2 秒）：不看系统报告的方向，折叠屏内屏
+  /// 方向与形状不一致时也不会傻等满 1.2 秒。转回竖形后再留两帧让
+  /// 详情页先完成竖屏布局，pop 时它就是以竖屏姿态接住转场，不再有横屏帧。
   Future<void> _restorePortraitBeforePop() async {
     // 伪横屏（issue #160）先复位整树旋转：不复位的话 MediaQuery 里是
     // 转置后的虚拟尺寸，轮询永远等不到「竖屏」，白白耗满 1.2 秒，
@@ -821,7 +830,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (!mounted) {
         return;
       }
-      if (MediaQuery.orientationOf(context) == Orientation.portrait) {
+      final Size windowSize = MediaQuery.sizeOf(context);
+      if (windowSize.height >= windowSize.width) {
         break;
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -831,9 +841,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 是否启用第二路预加载实现无缝连播。
   ///
-  /// 仅桌面且未注入假播放器：widget 测试没有原生解码器，注入的假播放器
-  /// 也不该真的多开一路。Android 已关此门禁（理由见
-  /// [seamlessPreloadEnabledForPlatform]），连播走 embed 主路 + 片头暖存。
+  /// 桌面与 Android 且未注入假播放器：widget 测试没有原生解码器，注入的
+  /// 假播放器也不该真的多开一路。Android 第二路按与主播放器同款的 embed
+  /// 硬解配置建（见 [preloadOutputModeForPlatform]）；提升后若实际落到
+  /// 软解或黑帧，由探针与截图判定回退并关本场门禁（#149+#150）。
   bool get _seamlessPreloadEnabled =>
       seamlessPreloadEnabledForPlatform(defaultTargetPlatform) &&
       !_texturePreloadDisabled &&
@@ -2955,7 +2966,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         // 走退出分支恢复竖屏，与原物理横屏退出行为一致。
         final bool physicallyLandscape =
             screenRotationTurns.value % 4 == 0 &&
-            MediaQuery.orientationOf(context) == Orientation.landscape;
+            MediaQuery.sizeOf(context).width >
+                MediaQuery.sizeOf(context).height;
         if (!physicallyLandscape) {
           SystemChrome.setPreferredOrientations(<DeviceOrientation>[
             DeviceOrientation.portraitUp,
@@ -3951,10 +3963,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         );
         return;
       }
+      final VideoOutputMode preloadMode =
+          preloadOutputModeForPlatform(defaultTargetPlatform);
       final PlayerBundle created = widget.environment.createPlayer(
-        videoOutputConfiguration(VideoOutputMode.texture),
+        videoOutputConfiguration(preloadMode),
         role: PlayerRole.preload,
-        outputMode: VideoOutputMode.texture,
+        outputMode: preloadMode,
       );
       player = created.player;
       probe = created.probe;
@@ -4228,6 +4242,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     await Future<void>.delayed(const Duration(milliseconds: 1200));
     if (!stillCurrent() || !playingWithProgress()) return;
+    // 硬解探针（issue #150）：配置写明硬解不等于实际硬解——个别设备/
+    // 编码会落回软解，整集软解正是当初关门禁的原因。明确读到软解
+    // 就走与黑帧同一条回退链并关本场预加载，不让用户整集扛着跑。
+    String? hwdecCurrent;
+    try {
+      final dynamic value =
+          await (player.platform as dynamic).getProperty('hwdec-current');
+      hwdecCurrent = value?.toString();
+    } catch (_) {
+      hwdecCurrent = null; // 读不到按未知放行，不误判。
+    }
+    if (!stillCurrent()) return;
+    if (!hardDecodeAccepted(hwdecCurrent)) {
+      debugPrint('[player] 提升后实际软解（hwdec-current=$hwdecCurrent），回退 embed 链路');
+      _texturePreloadDisabled = true;
+      _disposePreload();
+      _probe?.note('player_hwdec_soft_fallback', <String, Object>{
+        'episode': episode,
+      });
+      unawaited(_rebuildAfterTextureBlack(player));
+      return;
+    }
     if (!await sampleBlack() || !stillCurrent()) return;
     await Future<void>.delayed(const Duration(milliseconds: 700));
     if (!stillCurrent() || !playingWithProgress()) return;
@@ -4238,11 +4274,37 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _probe?.note('player_texture_black_fallback', <String, Object>{
       'episode': episode,
     });
-    unawaited(_rebuildEmbedAfterTextureBlack(player));
+    unawaited(_rebuildAfterTextureBlack(player));
   }
 
   /// 截一帧并判它是否近乎全黑；拿不到帧返回 false（不判定）。
+  ///
+  /// 优先截呈现层（RepaintBoundary）：它截的是用户实际看到的合成画面，
+  /// 呈现黑屏时必为黑。`player.screenshot()` 截的是解码帧，API 31 模拟器
+  /// 实测过——呈现全黑但截图有画面，会漏判。边界捕获失败才回退截图法。
   Future<bool> _frameLooksBlack(Player player) async {
+    final BuildContext? boundaryContext = _videoLayerBoundaryKey.currentContext;
+    if (boundaryContext != null) {
+      final RenderRepaintBoundary? boundary =
+          boundaryContext.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary != null && !boundary.debugNeedsPaint) {
+        final ui.Image image = await boundary.toImage(pixelRatio: 0.25);
+        try {
+          final ByteData? data = await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          );
+          if (data != null) {
+            return frameMostlyBlack(
+              rgba: data.buffer.asUint8List(),
+              width: image.width,
+              height: image.height,
+            );
+          }
+        } finally {
+          image.dispose();
+        }
+      }
+    }
     final Uint8List? bytes = await player.screenshot(format: 'image/jpeg');
     if (bytes == null || bytes.isEmpty) return false;
     final ui.Codec codec = await ui.instantiateImageCodec(bytes);
@@ -4267,9 +4329,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
-  /// 纹理路已被判黑：销毁它、换回 embed 主播放器，从当前进度重开本集。
-  /// 与「硬解失败退软解」的重建路径互为镜像，区别是终点模式。
-  Future<void> _rebuildEmbedAfterTextureBlack(Player blackPlayer) async {
+  /// 提升后的纹理路已被判黑/软解：销毁它并按提升前主播放器的输出模式
+  /// 重建、从当前进度重开本集。与「硬解失败退软解」的重建路径互为镜像。
+  /// 不强制 embed：个别设备硬解本身坏死时主路径早已回退 texture
+  /// （`_outputMode` 此时为 texture），强行 embed 会在坏硬解上打转。
+  Future<void> _rebuildAfterTextureBlack(Player blackPlayer) async {
     if (_textureBlackRebuilding) return;
     final StreamInfo? stream = _currentStream;
     if (stream == null) return;
@@ -4289,7 +4353,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (!mounted || !identical(_player, blackPlayer)) return;
       _player = null;
       _controller = null;
-      _outputMode = VideoOutputMode.embed;
       if (mounted) {
         setState(() {});
       }
@@ -4638,12 +4701,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final int nextEpisode = _episodeCount > 0 && _episode >= _episodeCount
         ? 1
         : _episode + 1;
-    // 横屏布局跟随实际屏幕方向：全屏按钮（SystemChrome 请求）与物理旋转
-    // （系统自动旋转）任一生效即采用横屏布局，避免部分设备方向请求被
-    // 系统忽略时竖屏锚点把操作栏顶到画面上半部。
-    final bool isWide =
-        _isFullscreen ||
-        MediaQuery.orientationOf(context) == Orientation.landscape;
+    // 横屏布局跟随窗口形状：全屏按钮（SystemChrome 请求）与物理旋转
+    // 任一生效都表现为宽>高。避免部分设备方向请求被系统忽略时，竖屏
+    // 锚点把操作栏顶到画面上半部；折叠屏内屏方向与形状不一致时同理。
+    final bool isWide = _isWideLayout;
     // 移动端竖屏：底部只留进度 + 全屏，传输按钮交给点按/滑动。
     final bool compactControls = !isWide && _isMobilePlatform;
     final double screenHeight = MediaQuery.sizeOf(context).height;
@@ -4945,13 +5006,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             variant: PosterVariant.full,
                           )
                         else
-                          IgnorePointer(
-                            child: Center(
-                              child: Video(
-                                key: ValueKey<VideoController>(_controller!),
-                                controller: _controller!,
-                                controls: NoVideoControls,
-                                fit: BoxFit.contain,
+                          RepaintBoundary(
+                            key: _videoLayerBoundaryKey,
+                            child: IgnorePointer(
+                              child: Center(
+                                child: Video(
+                                  key: ValueKey<VideoController>(_controller!),
+                                  controller: _controller!,
+                                  controls: NoVideoControls,
+                                  fit: BoxFit.contain,
+                                ),
                               ),
                             ),
                           ),
@@ -5716,19 +5780,36 @@ bool canWarmEpisodeHead({required StreamInfo stream, required Uri? uri}) =>
     uri.hasAuthority &&
     (uri.scheme == 'https' || uri.scheme == 'http');
 
-/// 允许第二路预加载做无缝切集的平台。仅桌面：纹理就是其主播放路径，
-/// 提升前后解码方式一致。Android 与 iOS 都沿用单播放器开流。
+/// 允许第二路预加载做无缝切集的平台。桌面与 Android 开启，iOS 沿用单
+/// 播放器开流。
 ///
-/// Android 曾开纹理路预加载做真机验证（issue #149），二轮复测否决
-/// （issue #150）：第二路按 texture 模式建（vo=gpu + hwdec=no，全软解），
-/// 提升后整集都停在软解——2026-12-23 Mi Box S 一代实测自动连播第 3 集
-/// CPU ~92% 且无硬解资源，直开 embed 硬解仅 ~35%。Android 关门禁后
-/// 连播走 _boot 的 embed 开流，仍吃片头暖存（_nextHead）加速。
+/// Android 曾按 texture 模式建第二路（issue #149 真机零黑帧），但该配置
+/// 在安卓默认落到 `vo=gpu + hwdec=no` 全软解，issue #150 二轮复测否决
+/// 后关门禁。现在第二路改用与主播放器同款的 embed 配置建（见
+/// [preloadOutputModeForPlatform]）：显式 `hwdec=mediacodec` 不仅绕开
+/// 插件「硬件加速关 → 默认软解」的选择，连播提升后也仍是硬解管线；
+/// 运行时再由 hwdec-current 探针确认实际解码方式，不对就回退关门禁。
 @visibleForTesting
 bool seamlessPreloadEnabledForPlatform(TargetPlatform platform) =>
+    platform == TargetPlatform.android ||
     platform == TargetPlatform.windows ||
     platform == TargetPlatform.macOS ||
     platform == TargetPlatform.linux;
+
+/// 第二路预加载播放器的输出模式。安卓用 embed（与主播放器完全同款的
+/// `vo=mediacodec_embed + hwdec=mediacodec`），其余平台保持既有 texture
+/// 路径不变。在安卓插件里两种模式最终都渲染到同一套纹理表面，差别只在
+/// vo/hwdec 选择——这正是 #150 软解的来源，故只在安卓换配置。
+@visibleForTesting
+VideoOutputMode preloadOutputModeForPlatform(TargetPlatform platform) =>
+    platform == TargetPlatform.android
+        ? VideoOutputMode.embed
+        : VideoOutputMode.texture;
+
+/// 运行时硬解探针的判定：`hwdec-current` 读不到（null/空）视为未知放行，
+/// 只有明确落在软解 `no` 上才判不可接受（交给黑帧同款回退链处理）。
+@visibleForTesting
+bool hardDecodeAccepted(String? hwdecCurrent) => hwdecCurrent != 'no';
 
 /// 安卓预加载的就绪判据：第二路必须已经解出首帧尺寸与时长才算备好，
 /// 只 open 成功不算，宁可判超时走回原开流链路也不提升一帧未出的播放器。

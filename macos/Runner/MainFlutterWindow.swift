@@ -1,4 +1,5 @@
 import Carbon
+import Carbon.HIToolbox
 import Cocoa
 import FlutterMacOS
 
@@ -132,7 +133,9 @@ class BossKeyManager: NSObject {
   private static var activeManager: BossKeyManager?
   private static var handlerInstalled = false
 
-  private static let hotKeyHandler: EventHandlerProc = { _, event, userData in
+  // EventHandlerUPP 是 HIToolbox 暴露给 Swift 的 C 回调类型；新版 SDK 不再
+  // 导出 EventHandlerProc 这个名字（v1.11.0 预发布 macOS 构建实测报错）。
+  private static let hotKeyHandler: EventHandlerUPP = { _, event, userData in
     guard let userData = userData,
           let event = event,
           GetEventKind(event) == kEventHotKeyPressed

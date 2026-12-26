@@ -74,7 +74,7 @@ jobs:
   ios:
     if: github.repository == 'tokyai/open-apex-drama'
     name: iOS Release IPA（未签名）
-    runs-on: macos-15
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
         with:

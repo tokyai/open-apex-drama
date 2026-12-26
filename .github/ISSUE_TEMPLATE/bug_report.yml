@@ -1,0 +1,91 @@
+name: Bug 反馈
+description: 播放不出来、界面异常、闪退、同步/更新等已出现的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 提交前请先确认
+        - 已搜索现有 Issue，避免重复反馈（搜索关键词请用剧名、功能名或报错原文）。
+        - 版本、平台与复现步骤是定位问题必需的，信息不全会被加上「需要补充信息」标签并暂停处理。
+        - 不要粘贴账号密码、token、带签名的封面/视频直链等凭据信息。
+  - type: checkboxes
+    id: platform
+    attributes:
+      label: 影响平台（可多选）
+      options:
+        - label: Android（手机 / 平板）
+        - label: Android TV / 电视盒子
+        - label: iOS / iPadOS
+        - label: Windows
+        - label: macOS
+        - label: Linux
+        - label: 不确定 / 多平台
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本
+      description: 见应用内「关于」页，如 v1.9.2；不要填写测试或 Mock 构建版本。
+      placeholder: v1.9.2
+    validations:
+      required: true
+  - type: input
+    id: device_os
+    attributes:
+      label: 设备与系统版本
+      description: 如 Pixel 8 / Android 15、Windows 11、macOS 26、具体电视型号与系统。
+      placeholder: 例：Windows 11；华为电视（鸿蒙系统）
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: 问题模块
+      options:
+        - 播放 / 视频（黑屏、无声、卡顿、切集、倍速、清晰度）
+        - 首页 / 详情页 / 选集
+        - 搜索 / 分类 / 榜单
+        - 投屏（DLNA）
+        - 历史 / 收藏 / WebDAV 同步
+        - 检查更新 / 下载
+        - 界面布局 / 输入法 / 遥控器焦点
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: repro_steps
+    attributes:
+      label: 复现步骤
+      description: 一步一步写清，最好包含剧名与集数、清晰度档位、播放几秒后出现。
+      placeholder: |
+        1. 打开某剧第 X 集
+        2. 切换到 1080p
+        3. 点击全屏后画面卡住
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期结果与实际结果
+      placeholder: |
+        预期：正常播放
+        实际：黑屏但有声音（或相反，请写清）
+    validations:
+      required: true
+  - type: textarea
+    id: logs_screenshots
+    attributes:
+      label: 日志 / 截图（如有）
+      description: 可附截图或录屏；有报错弹窗请把原文抄下来（请抹掉 token、密码等凭据）。
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      description: 网络环境（WiFi/流量/代理）、是否所有剧都这样、是否可稳定复现等。
+    validations:
+      required: false
