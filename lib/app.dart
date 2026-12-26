@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -37,6 +38,9 @@ class ApexApp extends StatelessWidget {
         // 不透明封面图盖住，远程操作时完全看不出当前在哪。
         // 旋转画面包在最外层（含 Navigator）：根导航器的弹层要一起转。
         builder: (BuildContext context, Widget? child) => ScreenRotationScope(
+          // 只有安卓需要伪横屏的安全区轮转；桌面/iOS 维持原样（issue #160）。
+          rotateInsets:
+              !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
           child: FocusRingOverlay(child: child ?? const SizedBox.shrink()),
         ),
         home: const AppShell(),

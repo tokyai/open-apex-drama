@@ -22,15 +22,20 @@ Future<UpdateChannel?> showUpdateChannelGuide(BuildContext context) async {
     return showDialog<UpdateChannel>(
       context: context,
       builder: (BuildContext dialogContext) => Dialog(
+        // 上下边距收窄：电视 1080p 在逻辑像素下只有 540 高，默认边距加内容高度
+        // 会让底部「稍后再说」溢出被裁；再包一层滚动兜住更矮的窗口。
+        insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 12),
         backgroundColor: dialogContext.colors.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 620),
-          child: const Padding(
-            padding: EdgeInsets.fromLTRB(40, 36, 40, 30),
-            child: UpdateChannelGuide(wide: true),
+          child: const SingleChildScrollView(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(40, 28, 40, 24),
+              child: UpdateChannelGuide(wide: true),
+            ),
           ),
         ),
       ),
@@ -45,9 +50,11 @@ Future<UpdateChannel?> showUpdateChannelGuide(BuildContext context) async {
     ),
     builder: (BuildContext sheetContext) => const SafeArea(
       top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(20, 6, 20, 24),
-        child: UpdateChannelGuide(),
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(20, 6, 20, 24),
+          child: UpdateChannelGuide(),
+        ),
       ),
     ),
   );

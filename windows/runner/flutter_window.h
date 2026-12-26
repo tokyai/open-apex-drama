@@ -3,6 +3,7 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -27,6 +28,12 @@ class FlutterWindow : public Win32Window {
  private:
   HWND caption_pin_ = nullptr;
   std::unique_ptr<MiniPlayerWindow> mini_player_;
+  // Boss key (issue #159): global hotkey channel, kept as a member so the
+  // handler outlives OnCreate (unlike the stack-local mini channel whose
+  // registration the messenger retains). Hotkey id 'BOSS' as an int.
+  std::unique_ptr<flutter::MethodChannel<>> boss_channel_;
+  bool boss_registered_ = false;
+  static constexpr int kBossHotKeyId = 0xB055;
 
   // The project to run.
   flutter::DartProject project_;

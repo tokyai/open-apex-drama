@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/dlna/dlna_device.dart';
 import '../services/dlna/dlna_manual.dart';
+import 'tv_text_field.dart';
 
 /// 手动添加电视的对话框：填 IP（或完整描述文档地址）后探测。
 class ManualDeviceDialog extends StatefulWidget {
@@ -57,7 +58,8 @@ class ManualDeviceDialogState extends State<ManualDeviceDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          TextField(
+          // 电视遥控下靠 TvTextField 强制调起输入法，否则框里填不进 IP。
+          TvTextField(
             controller: _input,
             enabled: !_probing,
             autofocus: true,

@@ -22,6 +22,47 @@ const int kDefaultEpisodesPerPage = 30;
 const int kMaxEpisodesPerPage = 100;
 final ValueNotifier<int> episodesPerPageNotifier =
     ValueNotifier<int>(kDefaultEpisodesPerPage);
+/* 竖屏单击行为（issue #161）
+ * - alwaysVisible：常显——控制栏不自动隐藏；单击切换播放/暂停，双击同样切换。
+ * - toggleWithoutPause：单击出现，不暂停——单击只显/隐控制栏，双击切换播放。
+ *   ★默认★ 与横屏同一套手势语义。
+ * - pauseWithControls：单击暂停并出现——单击直接暂停并唤出控制栏，双击不切换。
+ * 仅本地偏好，不进 WebDAV 同步。
+ */
+enum PortraitControlsMode {
+  alwaysVisible,
+  toggleWithoutPause,
+  pauseWithControls,
+}
+
+extension PortraitControlsModeLabel on PortraitControlsMode {
+  String get label => switch (this) {
+    PortraitControlsMode.alwaysVisible => '常显',
+    PortraitControlsMode.toggleWithoutPause => '单击出现，不暂停',
+    PortraitControlsMode.pauseWithControls => '单击暂停并出现',
+  };
+}
+
+/// 设置页三档的展示顺序与用户列出的顺序一致。
+const List<PortraitControlsMode> kPortraitControlsModeOptions =
+    <PortraitControlsMode>[
+      PortraitControlsMode.alwaysVisible,
+      PortraitControlsMode.toggleWithoutPause,
+      PortraitControlsMode.pauseWithControls,
+    ];
+
+const PortraitControlsMode kDefaultPortraitControlsMode =
+    PortraitControlsMode.toggleWithoutPause;
+
+final ValueNotifier<PortraitControlsMode> portraitControlsModeNotifier =
+    ValueNotifier<PortraitControlsMode>(kDefaultPortraitControlsMode);
+
+PortraitControlsMode portraitControlsModeFromName(String? name) {
+  for (final PortraitControlsMode mode in PortraitControlsMode.values) {
+    if (mode.name == name) return mode;
+  }
+  return kDefaultPortraitControlsMode;
+}
 
 /// 视频兼容输出（issue #150）：开启后播放器视频输出走 SurfaceTexture
 /// 分支，绕开部分盒子 HEVC 硬解向 ImageReader Surface 分配缓冲失败
@@ -39,6 +80,7 @@ const String _kAutoPlayKey = 'playback.autoPlay.v1';
 const String _kDefinitionKey = 'playback.definition.v1';
 const String _windowsPreloadKey = 'playback.windowsPreload.v1';
 const String _kSurfaceCompatKey = 'playback.surfaceTextureCompat.v1';
+const String _kPortraitControlsKey = 'playback.portraitControls.v1';
 bool windowsPreloadEnabled = true;
 
 /// 桌面端下一集预加载：只用 desktop 播放链路，设置页按平台展示。
@@ -102,6 +144,9 @@ Future<void> loadPlaybackPrefs() async {
     autoPlayNotifier.value = prefs.getBool(_kAutoPlayKey) ?? true;
     preferredDefinitionNotifier.value =
         prefs.getString(_kDefinitionKey) ?? '';
+    portraitControlsModeNotifier.value = portraitControlsModeFromName(
+      prefs.getString(_kPortraitControlsKey),
+    );
     final Object? surfaceCompat = prefs.get(_kSurfaceCompatKey);
     if (surfaceCompat is bool) {
       _surfaceTextureCompatConfigured = true;
@@ -119,6 +164,7 @@ Future<void> loadPlaybackPrefs() async {
     playbackRateNotifier.value = kDefaultPlaybackRate;
     autoPlayNotifier.value = true;
     preferredDefinitionNotifier.value = '';
+    portraitControlsModeNotifier.value = kDefaultPortraitControlsMode;
     _surfaceTextureCompatConfigured = false;
     surfaceTextureCompatNotifier.value = false;
   }
@@ -144,6 +190,17 @@ Future<void> saveAutoPlay(bool enabled) async {
   try {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kAutoPlayKey, enabled);
+  } catch (_) {
+    // 落盘失败不影响本次播放。
+  }
+}
+
+/// 记住竖屏单击行为；落盘失败仍沿用本次选择。
+Future<void> savePortraitControlsMode(PortraitControlsMode mode) async {
+  portraitControlsModeNotifier.value = mode;
+  try {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kPortraitControlsKey, mode.name);
   } catch (_) {
     // 落盘失败不影响本次播放。
   }

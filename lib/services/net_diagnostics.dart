@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'diagnostic_log.dart';
+import 'runtime_config.dart';
 import 'watch_sync_service.dart';
 import 'webdav_client.dart';
 
@@ -131,4 +135,71 @@ void recordFeedFallback({required NetErrorKind kind}) {
 /// 单独记一条，便于把「筛选无结果」和「筛选请求失败」分开统计。
 void recordEmptyPage(NetOp op) {
   DiagnosticLog.instance.record('empty_page', {'op': op});
+}
+
+/// SDK 内容主机（与 openhongguo fork 的 protocol.Host 一致）：反馈探针
+/// 的目标。fork 内部变更主机时需同步改这里，否则探针测错对象。
+const String sdkApiHost = 'api5-normal-sinfonlinea.fqnovel.com';
+
+/// 对单个主机做 DNS + HTTPS 根路径探活，返回一行结论。
+///
+/// 只回结论与异常类型名，不回地址细节或响应体：反馈文本可直接贴到
+/// 公开 Issue。根路径大概率 404——能拿到任何 HTTP 状态码即证明
+/// 传输层通，探针关心的是「连得上」而非业务结果。
+Future<String> _defaultNetProbe(String host) async {
+  final StringBuffer out = StringBuffer();
+  try {
+    final List<InternetAddress> addresses = await InternetAddress.lookup(
+      host,
+    ).timeout(const Duration(seconds: 5));
+    out.write('dns=ok(${addresses.length})');
+  } catch (error) {
+    out.write('dns=fail(${error.runtimeType})');
+  }
+  final HttpClient client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 5);
+  try {
+    final HttpClientRequest request = await client
+        .getUrl(Uri.parse('https://$host/'))
+        .timeout(const Duration(seconds: 5));
+    final HttpClientResponse response = await request.close().timeout(
+      const Duration(seconds: 5),
+    );
+    await response.drain<void>();
+    out.write(',https=${response.statusCode}');
+  } catch (error) {
+    out.write(',https=fail(${error.runtimeType})');
+  } finally {
+    client.close(force: true);
+  }
+  return '$host ${out.toString()}';
+}
+
+/// 汇总反馈用网络情况：代理环境变量是否存在（只报在不在，不报值）+
+/// SDK 主机与签名服务主机的探活结论。
+///
+/// [prober] 可注入假探针供测试；生产走 [_defaultNetProbe]。
+Future<String> summarizeNetwork({
+  Future<String> Function(String host)? prober,
+}) async {
+  final Future<String> Function(String) probe = prober ?? _defaultNetProbe;
+  final Map<String, String> env = Platform.environment;
+  final List<String> lines = <String>[
+    'proxy_env: http_proxy=${env.containsKey('http_proxy')} '
+        'https_proxy=${env.containsKey('https_proxy')} '
+        'HTTP_PROXY=${env.containsKey('HTTP_PROXY')} '
+        'HTTPS_PROXY=${env.containsKey('HTTPS_PROXY')}',
+  ];
+  final List<String> hosts = <String>[
+    sdkApiHost,
+    Uri.parse(RuntimeConfig.defaultSignerUrl).host,
+  ];
+  for (final String host in hosts) {
+    try {
+      lines.add(await probe(host));
+    } catch (error) {
+      lines.add('$host probe=fail(${error.runtimeType})');
+    }
+  }
+  return lines.join('\n');
 }

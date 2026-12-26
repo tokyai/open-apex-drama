@@ -16,6 +16,7 @@ import '../widgets/ambient_glow.dart';
 import '../widgets/app_pill_button.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/setting_tile.dart';
+import '../widgets/tv_text_field.dart';
 import 'downloads_screen.dart';
 import 'following_screen.dart';
 import 'membership_screen.dart';
@@ -129,7 +130,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                TextField(
+                // 电视遥控下靠 TvTextField 强制调起输入法，否则昵称填不进去。
+                TvTextField(
                   controller: controller,
                   autofocus: true,
                   maxLength: 16,

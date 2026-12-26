@@ -46,11 +46,15 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
   /// `_restoreWindowsWindow` 在全屏过渡中撞车。
   private var pendingOrientation: Bool?
 
+  /// 当前小窗（老板键隐藏「可见窗口」时要用，见 BossKeyManager）。
+  var currentMiniWindow: NSWindow? { miniWindow }
+
+  @discardableResult
   static func register(
     with registrar: FlutterPluginRegistrar,
     window: NSWindow,
     controller: FlutterViewController
-  ) {
+  ) -> MiniPlayerWindowManager {
     let manager = MiniPlayerWindowManager()
     manager.mainWindow = window
     manager.flutterController = controller
@@ -117,6 +121,7 @@ class MiniPlayerWindowManager: NSObject, NSWindowDelegate {
         result(FlutterMethodNotImplemented)
       }
     }
+    return manager
   }
 
   // MARK: - 进入 / 退出

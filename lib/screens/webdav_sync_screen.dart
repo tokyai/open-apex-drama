@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../app_state/tv_prefs.dart';
 import '../providers/sync_providers.dart';
+import '../services/device_profile.dart';
 import '../services/webdav_client.dart';
 import '../services/webdav_sync_settings.dart';
 import '../services/webdav_transport.dart';
@@ -30,20 +35,90 @@ class WebDavSyncScreen extends ConsumerStatefulWidget {
   ConsumerState<WebDavSyncScreen> createState() => _WebDavSyncScreenState();
 }
 
-class _WebDavSyncScreenState extends ConsumerState<WebDavSyncScreen> {
+class _WebDavSyncScreenState extends ConsumerState<WebDavSyncScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _serverController = TextEditingController();
   final TextEditingController _usernameController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _dirController = TextEditingController();
 
+  // 电视遥控模式下输入框要靠焦点变化强制调起系统键盘（见 _onFieldFocusChange）。
+  final FocusNode _serverFocus = FocusNode(debugLabel: 'webdav.server');
+  final FocusNode _usernameFocus = FocusNode(debugLabel: 'webdav.username');
+  final FocusNode _passwordFocus = FocusNode(debugLabel: 'webdav.password');
+  final FocusNode _dirFocus = FocusNode(debugLabel: 'webdav.dir');
+
   bool _obscurePassword = true;
   bool _testing = false;
   bool _initialized = false;
 
+  /// 系统输入法当前是否弹着：弹着时确定键归输入法、焦点变化也不再重复调起。
+  bool _imeVisible = false;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    for (final FocusNode node in <FocusNode>[
+      _serverFocus,
+      _usernameFocus,
+      _passwordFocus,
+      _dirFocus,
+    ]) {
+      node.addListener(() => _onFieldFocusChange(node));
+    }
     _loadSettings();
+  }
+
+  /// 遥控模式下任一输入框拿到焦点就强制调起系统输入法（issue #166）：
+  /// 电视上光聚焦不弹键盘，Flutter 的隐式调起也经常不弹，必须走原生
+  /// SHOW_FORCED（与搜索页同一套做法，见 device_profile 的说明）。
+  /// 服务器地址与远程文件夹有默认值，账号 / 应用密码为空必填，
+  /// 键盘叫不出来时用户直接卡死在这两项上。
+  void _onFieldFocusChange(FocusNode node) {
+    if (!tvControlModeNotifier.value || !node.hasFocus || _imeVisible) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && node.hasFocus) {
+        unawaited(showTvSystemKeyboard());
+      }
+    });
+  }
+
+  /// 输入框已聚焦时按遥控器「确定」键再调起：此时焦点没变、Tap 不会
+  /// 重发，确定键事件冒泡到输入框外层这里接住。输入法已经弹着时放行，
+  /// 交给输入法窗口自己处理按键。
+  KeyEventResult _handleTvConfirmKey(FocusNode node, KeyEvent event) {
+    if (!tvControlModeNotifier.value || _imeVisible) {
+      return KeyEventResult.ignored;
+    }
+    if (event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    final LogicalKeyboardKey key = event.logicalKey;
+    if (key != LogicalKeyboardKey.select &&
+        key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    unawaited(showTvSystemKeyboard());
+    return KeyEventResult.handled;
+  }
+
+  void _onFieldTap() {
+    if (tvControlModeNotifier.value) {
+      unawaited(showTvSystemKeyboard());
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    final double keyboard = MediaQueryData.fromView(
+      WidgetsBinding.instance.platformDispatcher.views.first,
+    ).viewInsets.bottom / MediaQuery.of(context).devicePixelRatio;
+    _imeVisible = keyboard > 0;
   }
 
   Future<void> _loadSettings() async {
@@ -64,6 +139,11 @@ class _WebDavSyncScreenState extends ConsumerState<WebDavSyncScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _serverFocus.dispose();
+    _usernameFocus.dispose();
+    _passwordFocus.dispose();
+    _dirFocus.dispose();
     _serverController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
@@ -260,6 +340,9 @@ class _WebDavSyncScreenState extends ConsumerState<WebDavSyncScreen> {
                               ) => _FieldRow(
                                 label: '服务器地址',
                                 controller: _serverController,
+                                focusNode: _serverFocus,
+                                onTap: _onFieldTap,
+                                onKeyEvent: _handleTvConfirmKey,
                                 hint: WebDavConfig.defaultServerUrl,
                                 keyboardType: TextInputType.url,
                                 note: plaintextHttpWarning(
@@ -270,12 +353,18 @@ class _WebDavSyncScreenState extends ConsumerState<WebDavSyncScreen> {
                             _FieldRow(
                               label: '账号',
                               controller: _usernameController,
+                              focusNode: _usernameFocus,
+                              onTap: _onFieldTap,
+                              onKeyEvent: _handleTvConfirmKey,
                               hint: '坚果云登录邮箱',
                               keyboardType: TextInputType.emailAddress,
                             ),
                             _FieldRow(
                               label: '应用密码',
                               controller: _passwordController,
+                              focusNode: _passwordFocus,
+                              onTap: _onFieldTap,
+                              onKeyEvent: _handleTvConfirmKey,
                               hint: '坚果云「安全选项」中生成的应用密码',
                               obscure: _obscurePassword,
                               suffix: IconButton(
@@ -300,6 +389,9 @@ class _WebDavSyncScreenState extends ConsumerState<WebDavSyncScreen> {
                             _FieldRow(
                               label: '远程文件夹',
                               controller: _dirController,
+                              focusNode: _dirFocus,
+                              onTap: _onFieldTap,
+                              onKeyEvent: _handleTvConfirmKey,
                               hint: WebDavConfig.defaultRemoteDir,
                               showDivider: false,
                             ),
@@ -566,6 +658,9 @@ class _FieldRow extends StatelessWidget {
   const _FieldRow({
     required this.label,
     required this.controller,
+    required this.focusNode,
+    required this.onTap,
+    required this.onKeyEvent,
     required this.hint,
     this.obscure = false,
     this.suffix,
@@ -576,6 +671,11 @@ class _FieldRow extends StatelessWidget {
 
   final String label;
   final TextEditingController controller;
+  final FocusNode focusNode;
+  final VoidCallback onTap;
+
+  /// 外层 Focus 接确定键冒泡（电视调起输入法），自己不请求焦点。
+  final FocusOnKeyEventCallback onKeyEvent;
   final String hint;
   final bool obscure;
   final Widget? suffix;
@@ -608,28 +708,35 @@ class _FieldRow extends StatelessWidget {
               Row(
                 children: <Widget>[
                   Expanded(
-                    child: TextField(
-                      controller: controller,
-                      obscureText: obscure,
-                      keyboardType: keyboardType,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      cursorColor: colors.brand,
-                      style: TextStyle(
-                        fontSize: 14,
-                        height: 1.3,
-                        color: colors.textPrimary,
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        border: InputBorder.none,
-                        hintText: hint,
-                        hintStyle: TextStyle(
-                          fontSize: 13.5,
+                    // 外层 Focus 只接确定键冒泡（电视调起输入法），自己不请求焦点。
+                    child: Focus(
+                      canRequestFocus: false,
+                      onKeyEvent: onKeyEvent,
+                      child: TextField(
+                        controller: controller,
+                        focusNode: focusNode,
+                        onTap: onTap,
+                        obscureText: obscure,
+                        keyboardType: keyboardType,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        cursorColor: colors.brand,
+                        style: TextStyle(
+                          fontSize: 14,
                           height: 1.3,
-                          color: colors.textTertiary.withValues(alpha: 0.75),
+                          color: colors.textPrimary,
                         ),
-                        contentPadding: EdgeInsets.zero,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          border: InputBorder.none,
+                          hintText: hint,
+                          hintStyle: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.3,
+                            color: colors.textTertiary.withValues(alpha: 0.75),
+                          ),
+                          contentPadding: EdgeInsets.zero,
+                        ),
                       ),
                     ),
                   ),

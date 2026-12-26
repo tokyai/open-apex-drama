@@ -401,6 +401,92 @@ bool FlutterWindow::OnCreate() {
       result->Error("window", "Could not change mini player mode");
     }
   });
+  // Boss key (issue #159): Ctrl+Alt+B as a system-wide hotkey so it works
+  // while the window is hidden and while another app has focus. hide/show
+  // target whichever window is visible: in mini mode the Flutter view lives
+  // in the mini HWND and the main window is already hidden, so hiding the
+  // main window would leave the mini window on screen.
+  boss_channel_ = std::make_unique<flutter::MethodChannel<>>(
+      flutter_controller_->engine()->messenger(), "apexduanju/boss_key",
+      &flutter::StandardMethodCodec::GetInstance());
+  boss_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "register") {
+      // Dart sends {keyId, control, alt, shift, meta} (the user-configurable
+      // combo, see boss_key_prefs.dart); map it to a Win32 VK + modifiers.
+      // Argument-less calls fall back to the default Ctrl+Alt+B.
+      int64_t key_id = 0x62;  // LogicalKeyboardKey.keyB
+      UINT modifiers = MOD_CONTROL | MOD_ALT;
+      if (call.arguments() &&
+          std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+        const auto& args =
+            std::get<flutter::EncodableMap>(*call.arguments());
+        // NB: EncodableValue(std::string(...)) must be spelled out -- from a
+        // bare const char* the variant picks bool instead of string, the
+        // find() below then never matches and registration silently fails.
+        auto get_int = [&args](const char* name) -> int64_t {
+          auto it = args.find(flutter::EncodableValue(std::string(name)));
+          if (it == args.end()) return 0;
+          // StandardMessageCodec sends small ints as int32 -- accept both.
+          if (std::holds_alternative<int64_t>(it->second)) {
+            return std::get<int64_t>(it->second);
+          }
+          if (std::holds_alternative<int32_t>(it->second)) {
+            return std::get<int32_t>(it->second);
+          }
+          if (std::holds_alternative<double>(it->second)) {
+            return static_cast<int64_t>(std::get<double>(it->second));
+          }
+          return 0;
+        };
+        auto get_bool = [&args](const char* name) -> bool {
+          auto it = args.find(flutter::EncodableValue(std::string(name)));
+          return it != args.end() &&
+                 std::holds_alternative<bool>(it->second) &&
+                 std::get<bool>(it->second);
+        };
+        key_id = get_int("keyId");
+        modifiers = 0;
+        if (get_bool("control")) modifiers |= MOD_CONTROL;
+        if (get_bool("alt")) modifiers |= MOD_ALT;
+        if (get_bool("shift")) modifiers |= MOD_SHIFT;
+        if (get_bool("meta")) modifiers |= MOD_WIN;
+      }
+      UINT vk = 0;
+      if (key_id >= 0x61 && key_id <= 0x7A) {
+        vk = static_cast<UINT>(key_id - 0x20);  // a-z -> 'A'-'Z'
+      } else if (key_id >= 0x30 && key_id <= 0x39) {
+        vk = static_cast<UINT>(key_id);  // 0-9
+      } else if (key_id >= 0x100000801 && key_id <= 0x10000080C) {
+        vk = 0x70 + static_cast<UINT>(key_id - 0x100000801);  // F1-F12
+      }
+      if (boss_registered_) {
+        UnregisterHotKey(GetHandle(), kBossHotKeyId);
+        boss_registered_ = false;
+      }
+      boss_registered_ =
+          vk != 0 && RegisterHotKey(GetHandle(), kBossHotKeyId,
+                                    modifiers | MOD_NOREPEAT, vk) != FALSE;
+      result->Success(flutter::EncodableValue(boss_registered_));
+    } else if (call.method_name() == "unregister") {
+      if (boss_registered_) {
+        UnregisterHotKey(GetHandle(), kBossHotKeyId);
+        boss_registered_ = false;
+      }
+      result->Success();
+    } else if (call.method_name() == "hide" || call.method_name() == "show") {
+      HWND target = mini_player_ ? mini_player_->GetHandle() : nullptr;
+      if (!target) target = GetHandle();
+      if (call.method_name() == "hide") {
+        ShowWindow(target, SW_HIDE);
+      } else {
+        ShowWindow(target, SW_SHOW);
+        SetForegroundWindow(target);
+      }
+      result->Success();
+    } else {
+      result->NotImplemented();
+    }
+  });
   if (!SetChildContent(flutter_controller_->view()->GetNativeWindow())) return false;
   caption_pin_ = CreateCaptionPin(GetHandle());
 
@@ -417,6 +503,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (boss_registered_) {
+    UnregisterHotKey(GetHandle(), kBossHotKeyId);
+    boss_registered_ = false;
+  }
+  boss_channel_.reset();
   caption_pin_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -430,6 +521,12 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Boss key global hotkey (issue #159): checked before the engine so the
+  // toggle reaches Dart even while the window is hidden / unfocused.
+  if (message == WM_HOTKEY && wparam == kBossHotKeyId && boss_channel_) {
+    boss_channel_->InvokeMethod("bossKeyPressed", nullptr);
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

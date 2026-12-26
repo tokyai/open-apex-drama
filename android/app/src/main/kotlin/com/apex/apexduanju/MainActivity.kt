@@ -1,5 +1,6 @@
 package com.apex.apexduanju
 
+import android.app.PictureInPictureParams
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Rational
 import android.util.Log
 import android.view.inputmethod.InputMethodManager
 import io.flutter.embedding.android.FlutterActivity
@@ -32,6 +34,7 @@ class MainActivity : FlutterActivity() {
         const val TAG = "ApexMainActivity"
         const val CHANNEL = "apexduanju/install"
         const val DEVICE_CHANNEL = "apexduanju/device"
+        const val PICTURE_IN_PICTURE_CHANNEL = "apexduanju/picture_in_picture"
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -63,6 +66,31 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PICTURE_IN_PICTURE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method != "enter") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                    !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                ) {
+                    result.success(false)
+                    return@setMethodCallHandler
+                }
+                val width = call.argument<Double>("width")?.toInt()?.coerceAtLeast(1) ?: 16
+                val height = call.argument<Double>("height")?.toInt()?.coerceAtLeast(1) ?: 9
+                try {
+                    val params = PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(width, height))
+                        .build()
+                    result.success(enterPictureInPictureMode(params))
+                } catch (_: IllegalArgumentException) {
+                    result.success(enterPictureInPictureMode())
+                } catch (_: SecurityException) {
+                    result.success(false)
                 }
             }
     }

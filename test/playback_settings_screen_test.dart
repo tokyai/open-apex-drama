@@ -11,6 +11,7 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     playbackRateNotifier.value = kDefaultPlaybackRate;
     episodesPerPageNotifier.value = kDefaultEpisodesPerPage;
+    portraitControlsModeNotifier.value = kDefaultPortraitControlsMode;
     preferredDefinitionNotifier.value = '';
     autoPlayNotifier.value = true;
     danmakuEnabledNotifier.value = true;
@@ -145,15 +146,42 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{
       'playback.autoPlay.v1': false,
       'playback.definition.v1': '720p',
+      'playback.portraitControls.v1': 'alwaysVisible',
     });
     await loadPlaybackPrefs();
     expect(autoPlayNotifier.value, isFalse);
     expect(preferredDefinitionNotifier.value, '720p');
+    expect(
+      portraitControlsModeNotifier.value,
+      PortraitControlsMode.alwaysVisible,
+    );
+
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'playback.portraitControls.v1': 'bogus',
+    });
+    await loadPlaybackPrefs();
+    expect(
+      portraitControlsModeNotifier.value,
+      kDefaultPortraitControlsMode,
+    );
 
     SharedPreferences.setMockInitialValues(<String, Object>{});
     await loadPlaybackPrefs();
     expect(autoPlayNotifier.value, isTrue);
     expect(preferredDefinitionNotifier.value, '');
     expect(playbackRateNotifier.value, kDefaultPlaybackRate);
+  });
+
+  test('竖屏控制栏档位可写入全局偏好并落盘', () async {
+    await savePortraitControlsMode(PortraitControlsMode.pauseWithControls);
+
+    expect(
+      portraitControlsModeNotifier.value,
+      PortraitControlsMode.pauseWithControls,
+    );
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('playback.portraitControls.v1'),
+        'pauseWithControls');
+    expect(PortraitControlsMode.pauseWithControls.label, '单击暂停并出现');
   });
 }

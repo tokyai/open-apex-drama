@@ -11,6 +11,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../app_state/boss_key_prefs.dart';
 import '../app_state/cast_prefs.dart';
 import '../app_state/danmaku_prefs.dart';
 import '../app_state/playback_prefs.dart';
@@ -122,7 +123,9 @@ Future<bool> openPlayer(
 /// 桌面键盘快捷键（CallbackShortcuts 挂在本页范围，随路由销毁失效）：
 /// ↑/PgUp 上一集、↓/PgDn 下一集、空格 播放/暂停、← 快退、
 /// → 点按快进 / 长按临时倍速（松手恢复，见 [_handleArrowRight]）、
-/// M 静音切换、F 全屏切换（Windows 为窗口全屏）、Esc 全屏中退出全屏。
+/// M 静音切换、F 全屏切换（Windows 为窗口全屏）、Esc 全屏中退出全屏、
+/// 老板键组合（默认 Ctrl+Alt+B，设置里可改；issue #159：
+/// 隐藏/恢复窗口并按偏好自动暂停/续播）。
 ///
 /// 支持多档清晰度切换（dispose 重建整条链路，避免 Surface 复用黑屏）
 /// 与倍速调节（切集 / 切清晰度后保持）。
@@ -374,6 +377,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _isFullscreen = false;
   static const MethodChannel _miniPlayerChannel =
       MethodChannel('apexduanju/mini_player');
+  static const MethodChannel _pictureInPictureChannel =
+      MethodChannel('apexduanju/picture_in_picture');
+
+  /// 老板键通道（issue #159）：Windows / macOS 原生注册全局热键并隐藏
+  /// 「当前可见窗口」（小窗模式下是小窗 HWND/NSWindow，不是主窗口）；
+  /// Linux 无全局热键实现，走应用内快捷键 + window_manager 兜底。
+  static const MethodChannel _bossKeyChannel =
+      MethodChannel('apexduanju/boss_key');
+  bool _bossHidden = false;
+
+  /// 隐藏时由老板键主动暂停过（本地或投屏）：恢复时只续播这种情况，
+  /// 用户本来就暂停着的不能被老板键顺手播起来。
+  bool _bossPausedByMe = false;
+  bool _bossBusy = false;
+
+  /// 原生全局热键注册成功（Windows/macOS）：隐藏/恢复走原生通道，
+  /// 它知道小窗在哪；失败或未注册完成的平台回退 window_manager。
+  bool _bossNative = false;
   bool _miniPlayer = false;
   double? _miniSeekPreview;
   bool _windowBusy = false;
@@ -626,6 +647,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 只判断状态，不关心计时器是否已经启动。
   bool get _canAutoHideControls =>
       _controlsVisible &&
+      !_portraitAlwaysVisible &&
       _playing &&
       !_scrubbing &&
       _miniSeekPreview == null &&
@@ -745,6 +767,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           defaultTargetPlatform == TargetPlatform.iOS) &&
       MediaQuery.sizeOf(context).shortestSide < 600;
 
+  bool get _isAndroidPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// 安卓手机全屏走「伪横屏」（issue #160）：锁竖屏方向、整棵应用树
+  /// 旋转 90°，窗口不发生 resize——请求系统横屏时引擎要在表面
+  /// resize 的栅栏上干等数秒（报告机型卡 7–8 秒）。iOS 与安卓大屏
+  /// （平板/电视，本就走宽布局）维持系统横屏原路径。
+  bool get _useRotatedFullscreen =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      _isMobilePlatform;
+
   /// 真正的桌面端。
   ///
   /// 不能用 `!_isMobilePlatform` 当作"桌面"：电视也是 Android，但屏幕最短边
@@ -768,6 +802,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 轮询 MediaQuery 方向（最多 1.2 秒），旋转完成后再留两帧让详情页
   /// 先完成竖屏布局，pop 时它就是以竖屏姿态接住转场，不再有横屏帧。
   Future<void> _restorePortraitBeforePop() async {
+    // 伪横屏（issue #160）先复位整树旋转：不复位的话 MediaQuery 里是
+    // 转置后的虚拟尺寸，轮询永远等不到「竖屏」，白白耗满 1.2 秒，
+    // 且退场转场会带着整树旋转。
+    _resetScreenRotationIfAny();
     if (_isFullscreen) {
       _isFullscreen = false;
       if (mounted) {
@@ -817,11 +855,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
-  /// Windows 窗口和全屏均可锁定控制层。
-  bool get _lockAvailable =>
-      _isWindowsPlatform || _isMobilePlatform &&
-      (_isFullscreen ||
-          MediaQuery.orientationOf(context) == Orientation.landscape);
+  /// Windows 窗口和移动端（含竖屏，issue #161）均可锁定控制层。
+  bool get _lockAvailable => _isWindowsPlatform || _isMobilePlatform;
+
+  /// 竖屏控制栏常显档（播放设置）：只对手机竖屏生效，横屏/全屏/小窗不掺和。
+  bool get _portraitAlwaysVisible =>
+      _isMobilePlatform &&
+      !_isWideLayout &&
+      !_miniPlayer &&
+      portraitControlsModeNotifier.value ==
+          PortraitControlsMode.alwaysVisible;
+
+  /// 旧手势档：竖屏单击暂停并唤出控制栏（用户可在播放设置改选另两档）。
+  bool get _portraitPauseOnSingleTap =>
+      portraitControlsModeNotifier.value ==
+      PortraitControlsMode.pauseWithControls;
 
   void _onMouseHover(PointerEvent event) {
     if (_controlsLocked) {
@@ -914,7 +962,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///   触摸待定单击，避免触摸单击延迟执行反向覆盖鼠标操作结果；
   /// - 触摸/触控笔：延后 [_doubleTapWindow] 判定单击/双击。桌面触屏、
   ///   Android 平板与移动端横屏复用「单击显隐控制栏、双击切播放」；
-  ///   移动端竖屏保留一次点击直接切播放/暂停；
+  ///   移动端竖屏按播放设置三档（见 [_onScreenSingleTap]）；
   /// - Windows 触摸合成的鼠标事件按位置与时间窗去重，优先真实触摸；
   /// - 锁定态的点击由 `onTapUp` 直接唤出解锁角标，不进入本方法。
   void _handleScreenTapUp(TapUpDetails details) {
@@ -932,7 +980,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return;
     }
     _recordDirectInput(details.globalPosition);
-    final bool touchControlsMode = !_isMobilePlatform || _isWideLayout;
+    // 竖屏非旧档时与横屏同语义（单击显隐、双击切播放），故并入同一标志。
+    final bool touchControlsMode =
+        !_isMobilePlatform || _isWideLayout || !_portraitPauseOnSingleTap;
     final bool isDouble =
         _pendingTapTimer != null &&
         _lastTapAt != null &&
@@ -960,10 +1010,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 触摸/触控笔单击语义：
   /// - 桌面触屏、Android 平板与移动端横屏（长视频惯例）：只管唤出/收起
   ///   控制栏；暂停态通用常显，不响应收起；
-  /// - 移动端竖屏（信息流惯例）：一次点击直接切播放/暂停，
-  ///   控制层跟随播放状态显隐，不再「先出栏、第二下才暂停」。
+  /// - 移动端竖屏（播放设置三档，issue #161）：常显——单击切换播放/暂停，
+  ///   控制层保持常显（不走双击等待变通，控制层在时单击暂停最直接）；
+  ///   单击出现不暂停——显隐切换，不停播（与横屏同走下分支）；
+  ///   单击暂停并出现（旧档）——唤出控制栏并切播放状态。
   void _onScreenSingleTap({required bool touchControlsMode}) {
     if (!mounted || _controlsLocked) {
+      return;
+    }
+    if (_portraitAlwaysVisible) {
+      _showControls(autoHide: false);
+      _togglePlay();
       return;
     }
     if (touchControlsMode) {
@@ -982,8 +1039,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _togglePlay();
   }
 
-  /// 触摸/触控笔双击语义：桌面触屏与移动端横屏切播放/暂停；移动端
-  /// 竖屏双击留给后续「双击收藏」类交互，这里不切状态，避免与单击抵消。
+  /// 触摸/触控笔双击语义：桌面触屏、移动端横屏与竖屏非旧档切播放/暂停；
+  /// 竖屏旧档双击无动作（单击已负责切播放）。
   void _onScreenDoubleTap({required bool touchControlsMode}) {
     if (!mounted || _controlsLocked) {
       return;
@@ -1202,6 +1259,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       },
     );
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+    _initBossKey();
     _swipeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 240),
@@ -1395,6 +1453,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _directInputDedupeTimer?.cancel();
     // macOS 置顶必须在退页时复位，否则退出播放页后窗口永久悬浮。
     _resetWindowPin();
+    // 老板键：注销全局热键；若正隐藏着，先把窗口放回来（见 _releaseBossKey）。
+    _releaseBossKey();
     if (_miniPlayer) {
       unawaited(_miniPlayerChannel.invokeMethod<void>('exit').catchError(
         (Object error) => debugPrint('mini player restore error: $error'),
@@ -2600,6 +2660,132 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 上 Linux 也走得通，但全屏/窗口链路未在那边验收过，先不放出入口。
   bool get _screenRotationSupported => _isWindowsPlatform || _isMacOSPlatform;
 
+  /// 老板键只在桌面窗口体系成立（issue #159）：移动端没有窗口可藏，
+  /// 系统 Home 键本身就是「隐藏」，再叠一层只会多一次无意义暂停。
+  bool get _bossKeySupported => _isDesktopPlatform;
+
+  /// 进入播放页时挂全局热键回调并向原生注册 Ctrl+Alt+B。
+  ///
+  /// 仅 Windows / macOS 有原生实现；注册失败（组合键被别的应用占用、
+  /// 通道未注册）只落日志，应用内快捷键仍可用（Linux 即走这条）。
+  void _initBossKey() {
+    if (!_bossKeySupported || !bossKeyEnabledNotifier.value) return;
+    _bossKeyChannel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'bossKeyPressed') {
+        await _toggleBossKey();
+      }
+    });
+    unawaited(_registerBossKey());
+  }
+
+  Future<void> _registerBossKey() async {
+    try {
+      _bossNative =
+          await _bossKeyChannel.invokeMethod<bool>(
+            'register',
+            bossKeyComboNotifier.value.channelArguments,
+          ) ??
+          false;
+      if (!_bossNative && (_isWindowsPlatform || _isMacOSPlatform)) {
+        // 注册没成（组合被占用/原生解析失败）：回退路径用最小化而非隐藏，
+        // 任务栏始终留图标，压下去也能点回来，不会藏死。
+        debugPrint('boss key global hotkey unavailable, fallback minimize');
+      }
+    } catch (error) {
+      _bossNative = false;
+      debugPrint('boss key register error: $error');
+    }
+  }
+
+  /// 退页时注销热键；若正处于老板隐藏态必须先把窗口放回来，
+  /// 否则窗口从任务栏/程序坞消失且没人能再按出它（原生热键已注销）。
+  void _releaseBossKey() {
+    if (!_bossKeySupported) return;
+    _bossKeyChannel.setMethodCallHandler(null);
+    if (_bossHidden) {
+      _bossHidden = false;
+      unawaited(_setBossWindowVisible(true));
+    }
+    unawaited(
+      _bossKeyChannel.invokeMethod<void>('unregister').catchError(
+        (Object error) => debugPrint('boss key unregister error: $error'),
+      ),
+    );
+  }
+
+  /// 老板键开关（issue #159）：未隐藏 → 按「隐藏时自动暂停」偏好停播 →
+  /// 藏窗口；已隐藏 → 放回窗口 → 只续播被自己暂停的那次。
+  /// 小窗模式下原生藏的是小窗本身，恢复后仍是小窗，如此循环。
+  Future<void> _toggleBossKey() async {
+    if (_bossBusy || !mounted) return;
+    _bossBusy = true;
+    try {
+      if (_bossHidden) {
+        await _setBossWindowVisible(true);
+        _bossHidden = false;
+        if (_bossPausedByMe) {
+          _bossPausedByMe = false;
+          final CastController? cast = _cast;
+          if (cast != null) {
+            unawaited(
+              cast.resume().catchError(
+                (Object error) => debugPrint('boss key cast resume error: $error'),
+              ),
+            );
+          } else {
+            unawaited(_player?.play() ?? Future<void>.value());
+          }
+        }
+        return;
+      }
+      if (bossAutoStopNotifier.value) {
+        final CastController? cast = _cast;
+        if (cast != null) {
+          _bossPausedByMe = true;
+          unawaited(
+            cast.pause().catchError(
+              (Object error) => debugPrint('boss key cast pause error: $error'),
+            ),
+          );
+        } else if (_playing) {
+          _bossPausedByMe = true;
+          unawaited(_player?.pause() ?? Future<void>.value());
+        }
+      }
+      await _setBossWindowVisible(false);
+      _bossHidden = true;
+    } catch (error) {
+      debugPrint('boss key toggle error: $error');
+    } finally {
+      _bossBusy = false;
+    }
+  }
+
+  /// 隐藏/恢复当前可见窗口：原生热键注册成功时走原生通道（它知道小窗
+  /// 在哪，主窗口通道藏不住小窗）；否则回退 window_manager（主窗口，
+  /// 无小窗的平台够用）。失败只落日志，不阻断暂停/续播。
+  Future<void> _setBossWindowVisible(bool visible) async {
+    try {
+      if (_bossNative) {
+        await _bossKeyChannel.invokeMethod<void>(
+          visible ? 'show' : 'hide',
+        );
+        return;
+      }
+      if (visible) {
+        await windowManager.restore();
+        await windowManager.show();
+        await windowManager.focus();
+      } else {
+        // 回退路径没有全局热键，隐藏后无人能再按回来：用最小化代替，
+        // 任务栏留图标随时点回（Linux 始终走这条）。
+        await windowManager.minimize();
+      }
+    } catch (error) {
+      debugPrint('boss key window ${visible ? 'show' : 'hide'} error: $error');
+    }
+  }
+
   /// 退页兜底：让原生把 macOS 标题栏图钉复位，避免退出播放页后窗口永久悬浮。
   /// dispose 里 fire-and-forget，吞异常只打日志；非 macOS 平台没有该通道实现，
   /// 调用会被 MissingPluginException 接住，直接不发。
@@ -2759,16 +2945,48 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return;
     }
     if (fullscreen) {
-      SystemChrome.setPreferredOrientations(<DeviceOrientation>[
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      if (_useRotatedFullscreen) {
+        // 伪横屏：只锁竖屏方向防物理旋转触发窗口 resize，画面靠
+        // 整树旋转转正（ScreenRotationScope）；沉浸栏照常收起。
+        // 例外：用户已把手机物理转到横屏时窗口本就是横屏，这时
+        // 只认领全屏态（布局已是宽屏），既不下发竖屏锁（那会触发
+        // 窗口转回竖屏的 resize，把要绕开的冻帧重新引回来），
+        // 也不设整树旋转（Scope 的横屏守卫会跳过它）；再点一次
+        // 走退出分支恢复竖屏，与原物理横屏退出行为一致。
+        final bool physicallyLandscape =
+            screenRotationTurns.value % 4 == 0 &&
+            MediaQuery.orientationOf(context) == Orientation.landscape;
+        if (!physicallyLandscape) {
+          SystemChrome.setPreferredOrientations(<DeviceOrientation>[
+            DeviceOrientation.portraitUp,
+          ]);
+          screenRotationTurns.value = 1;
+        }
+      } else {
+        SystemChrome.setPreferredOrientations(<DeviceOrientation>[
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+      }
+      if (_isAndroidPlatform) {
+        // 横屏播放时保留顶部时间、电量状态栏，同时隐藏底部导航栏。
+        await SystemChrome.setEnabledSystemUIMode(
+          SystemUiMode.manual,
+          overlays: <SystemUiOverlay>[SystemUiOverlay.top],
+        );
+      } else {
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      }
       // 进入全屏即开始计时，播放中 2 秒后收起控制层。
       _scheduleControlsHide();
     } else {
       // 退出全屏回到竖屏：取消计时并保证控制层可见。
       _showControls(autoHide: false);
+      // 伪横屏退出即复位整树旋转（窗口本就没转过，不再等系统回正）。
+      // 无条件复位：伪全屏中展开折叠屏时 _useRotatedFullscreen 会翻为
+      // false（shortestSide 跨过 600），带条件会漏掉复位让整 app 卡旋转；
+      // 本分支只在非窗口平台走，桌面旋转态不会到这里。
+      _resetScreenRotationIfAny();
       SystemChrome.setPreferredOrientations(<DeviceOrientation>[
         DeviceOrientation.portraitUp,
       ]);
@@ -2866,7 +3084,37 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       downloadLabel: label.isEmpty ? '下载本集' : label,
       downloadDone: done,
       onDownload: done || _externalSource ? null : () => _downloadCurrentEpisode(),
+      // 「竖屏控制栏」只在手机竖屏生效（issue #161），横屏打开弹层不展示。
+      showPortraitControls: _isMobilePlatform && !_isWideLayout,
+      showPictureInPicture: _isAndroidPlatform,
+      onPictureInPicture: _enterPictureInPicture,
     );
+  }
+
+  /// 让 Android 系统把当前播放页收为画中画窗口，播放内核留在原 Activity。
+  Future<void> _enterPictureInPicture() async {
+    try {
+      final bool entered =
+          await _pictureInPictureChannel.invokeMethod<bool>(
+            'enter',
+            <String, double>{
+              'width': _videoWidth > 0 ? _videoWidth.toDouble() : 16.0,
+              'height': _videoHeight > 0 ? _videoHeight.toDouble() : 9.0,
+            },
+          ) ??
+          false;
+      if (!entered && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('此设备暂不支持系统画中画')),
+        );
+      }
+    } on PlatformException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('无法打开系统画中画：${error.message ?? error.code}')),
+        );
+      }
+    }
   }
 
   /// 当前集的 episodeId（boot 时由服务端回填；本地兜底时是本地集 id）。
@@ -3127,6 +3375,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         }
       },
     };
+    // 老板键（issue #159）：应用获得焦点时的应用内路径。Windows/macOS
+    // 已注册全局热键时操作系统先消费该组合键，不会与这里双触发；
+    // Linux 只有这一条路径。恢复同理：窗口隐藏后应用内路径收不到键，
+    // 靠全局热键（或任务栏点回图标后按一次直接续播——隐藏态被外部恢复
+    // 时 _bossHidden 仍为真，下一次按键先「恢复」并续播，状态自洽）。
+    if (_bossKeySupported && bossKeyEnabledNotifier.value) {
+      bindings[bossKeyComboNotifier.value.activator] = () =>
+          unawaited(_toggleBossKey());
+    }
     // 控制栏可见时方向键归焦点系统（在控制栏内部走位），不再抢来切集/快进。
     // 桌面键盘保留 master 的快捷键：鼠标用户不靠方向键走焦点。
     if (!_controlsVisible || _isDesktopPlatform) {
@@ -4157,9 +4414,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   colors: <Color>[
                     Colors.black38,
                     Colors.transparent,
+                    Colors.transparent,
                     Colors.black87,
                   ],
-                  stops: <double>[0, 0.5, 1],
+                  stops: <double>[0, 0.25, 0.75, 1],
                 ),
               ),
             ),
@@ -4297,6 +4555,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       },
       favorited: ref.watch(isFavoriteProvider(_seriesId)),
       compact: compact,
+      // 常显时栏体长期在屏，图标略缩小减少遮挡（issue #161 后续）。
+      iconSize: _portraitAlwaysVisible ? 23 : 27,
       speedLabel: _speedLabel,
       onSpeed: _showSpeedSheet,
       danmakuOn: _danmakuOn,
@@ -4405,6 +4665,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             onPressed: _toggleMiniPlayer,
           )
         : null;
+    // 老板键入口（issue #159）：桌面控制栏一枚，与全局热键同一开关。
+    final Widget? bossKeyButton =
+        _bossKeySupported && bossKeyEnabledNotifier.value && !_miniPlayer
+        ? _GlassSquareButton(
+            icon: Icons.visibility_off_rounded,
+            tooltip: '老板键 (${bossKeyComboNotifier.value.label})',
+            onPressed: () => unawaited(_toggleBossKey()),
+          )
+        : null;
     // 桌面「旋转画面」：状态本身在全局 notifier（旋转包在 App 根部），
     // 这里只做入口，包 ValueListenableBuilder 让提示文案跟着状态变。
     final Widget? rotateButton = _screenRotationSupported && !_miniPlayer
@@ -4434,10 +4703,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         screenHeight - fullscreenHintVideoRect.bottom >= 40;
     final Widget? miniPlayerControls = _miniPlayer ? _buildMiniPlayerControls() : null;
     // 连播过渡期间控制层必须完全收起（含小窗的加载/错误兜底）。
+    // 竖屏常显档：即使 [_controlsVisible] 被切集等路径收起也保持显示，
+    // 但锁定时仍收起（唯一可点目标只留解锁角标）。
     final bool showControls =
         !windowsLocked &&
         !_autoAdvanceTransition &&
-        (_controlsVisible || (_miniPlayer && (_loading || _error != null)));
+        (_controlsVisible ||
+            (_portraitAlwaysVisible && !_controlsLocked) ||
+            (_miniPlayer && (_loading || _error != null)));
     final bool hideCursor = _desktopFullscreen &&
         _playerRouteCurrent &&
         _playing &&
@@ -4447,12 +4720,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         !(windowsLocked && _unlockVisible);
 
     return PopScope(
-      canPop: !_backNeedsPortraitExit,
+      // 锁定时拦截返回（防误触滑退），竖屏放开锁屏后靠左上解锁角标退出锁定。
+      canPop: !_backNeedsPortraitExit && !_controlsLocked,
       onPopInvokedWithResult: (bool didPop, Object? result) async {
         if (didPop) {
           // canPop = true 时 pop 先发生再回调：旋转复位必须在 pop 已
           // 发生的分支做，让下面的页面从退场动画第一帧起就是正的。
           _resetScreenRotationIfAny();
+          return;
+        }
+        if (_controlsLocked) {
+          // 触发返回只提示已锁定，不退出播放页；锁定态点画面可唤出解锁角标。
           return;
         }
         // 移动端全屏态：先转回竖屏再退出，详情页不再经历横屏帧。
@@ -4773,16 +5051,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         child: IgnorePointer(
                           ignoring: !showControls,
                           child: miniPlayerControls ?? DecoratedBox(
+                            // 遮罩只压顶栏/底栏两段，中间画面不压暗
+                            // （issue #139；常量见 docs/prototypes/player-scrim-compare.html）。
                             decoration: const BoxDecoration(
                               gradient: LinearGradient(
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
                                 colors: <Color>[
-                                  Color(0xB3000000),
-                                  Color(0x1F000000),
-                                  Color(0xE6000000),
+                                  Color(0xA6000000),
+                                  Color(0x00000000),
+                                  Color(0x00000000),
+                                  Color(0xD9000000),
                                 ],
-                                stops: <double>[0, 0.38, 1],
+                                stops: <double>[0, 0.16, 0.84, 1],
                               ),
                             ),
                             // 用 top/bottom 对齐而不是 Column+Spacer：
@@ -4895,6 +5176,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                               onOpenEpisodes: _showEpisodes,
                                               rotateButton: rotateButton,
                                               miniPlayerButton: miniPlayerButton,
+                                              bossKeyButton: bossKeyButton,
                                               isFullscreen:
                                                   _fullscreenIndicator,
                                               onToggleFullscreen:
@@ -5074,31 +5356,45 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         Center(
                           child: _SeekIndicator(data: _seekIndicatorData()),
                         ),
-                      // 操作栏：竖屏右侧垂直居中（手机端只放倍速 / 选集 /
+                      // 操作栏：竖屏右侧垂直居中（手机端只放弹幕 / 设置 /
                       // 收藏，不再贴着进度条，避免下方控制行拥挤）；
                       // 横屏（全屏 / 物理旋转）同样右侧垂直居中。
-                      if (_controlsVisible && !_miniPlayer && !windowsLocked)
-                        isWide
-                            ? Positioned(
-                                right: 10,
-                                top: 0,
-                                bottom: 0,
-                                child: Center(
-                                  child: _buildActionRail(compact: false),
-                                ),
-                              )
-                            : Positioned(
-                                right: 12,
-                                top: 0,
-                                bottom: 0,
-                                child: Center(
-                                  // 桌面端即使窗口偏窄也保持原操作栏
-                                  // （收藏 / 分享），不换成手机版布局。
-                                  child: _buildActionRail(
-                                    compact: compactControls,
-                                  ),
-                                ),
+                      // 例外：竖屏常显档（issue #161 后续）——控制层不消失，
+                      // 居中会长期挡画面中心，改锚到右下角贴底对齐（抖音式），
+                      // 并缩小图标；其余档位保持居中。
+                      if (showControls && !_miniPlayer && !windowsLocked) ...<
+                        Widget
+                      >[
+                        if (isWide)
+                          Positioned(
+                            right: 10,
+                            top: 0,
+                            bottom: 0,
+                            child: Center(
+                              child: _buildActionRail(compact: false),
+                            ),
+                          )
+                        else if (_portraitAlwaysVisible)
+                          Positioned(
+                            right: 12,
+                            // 避开底部进度行与选集条（安全区内约 100~110 高）。
+                            bottom: 120,
+                            child: _buildActionRail(compact: compactControls),
+                          )
+                        else
+                          Positioned(
+                            right: 12,
+                            top: 0,
+                            bottom: 0,
+                            child: Center(
+                              // 桌面端即使窗口偏窄也保持原操作栏
+                              // （收藏 / 分享），不换成手机版布局。
+                              child: _buildActionRail(
+                                compact: compactControls,
                               ),
+                            ),
+                          ),
+                      ],
                     ],
                   ),
                 ),
@@ -5596,6 +5892,7 @@ class _PlaybackProgress extends StatelessWidget {
     required this.onOpenEpisodes,
     this.rotateButton,
     this.miniPlayerButton,
+    this.bossKeyButton,
     required this.isFullscreen,
     required this.onToggleFullscreen,
     this.compact = false,
@@ -5627,6 +5924,9 @@ class _PlaybackProgress extends StatelessWidget {
   /// 桌面「旋转画面」入口；null 不展示（移动端 / 小窗）。
   final Widget? rotateButton;
   final Widget? miniPlayerButton;
+
+  /// 桌面老板键入口（issue #159）；null 不展示（移动端 / 小窗 / 已在设置关闭）。
+  final Widget? bossKeyButton;
   final bool isFullscreen;
   final VoidCallback onToggleFullscreen;
   final bool compact;
@@ -5813,6 +6113,7 @@ class _PlaybackProgress extends StatelessWidget {
                           ),
                           ?rotateButton,
                           ?miniPlayerButton,
+                          ?bossKeyButton,
                           _GlassSquareButton(
                             icon: isFullscreen
                                 ? Icons.fullscreen_exit_rounded
@@ -6116,6 +6417,7 @@ class _ActionRail extends StatelessWidget {
     required this.onMore,
     this.favorited = false,
     this.compact = false,
+    this.iconSize = 27,
   });
 
   final VoidCallback onFavorite;
@@ -6131,6 +6433,9 @@ class _ActionRail extends StatelessWidget {
   final bool favorited;
   final bool compact;
 
+  /// 图标尺寸：竖屏常显档传 23，其余 27（见 [_PlayerScreenState._buildActionRail]）。
+  final double iconSize;
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -6145,6 +6450,7 @@ class _ActionRail extends StatelessWidget {
                 : Icons.subtitles_off_rounded,
             label: danmakuOn ? '弹幕开' : '弹幕关',
             onTap: onToggleDanmaku,
+            iconSize: iconSize,
           ),
           const SizedBox(height: 10),
           _RailAction(
@@ -6152,6 +6458,7 @@ class _ActionRail extends StatelessWidget {
             label: '设置',
             tooltip: '播放设置',
             onTap: onMore,
+            iconSize: iconSize,
           ),
           const SizedBox(height: 18),
           _RailAction(
@@ -6159,6 +6466,7 @@ class _ActionRail extends StatelessWidget {
             label: favorited ? '已收藏' : '收藏',
             onTap: onFavorite,
             iconColor: favorited ? const Color(0xFFFFC94D) : null,
+            iconSize: iconSize,
           ),
         ] else ...<Widget>[
           _RailAction(
@@ -6201,11 +6509,15 @@ class _RailAction extends StatelessWidget {
     required this.onTap,
     this.iconColor,
     this.tooltip,
+    this.iconSize = 27,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+
+  /// 图标尺寸（竖屏常显档缩小，见 [_ActionRail.iconSize]）。
+  final double iconSize;
 
   /// 覆盖图标颜色（如收藏选中态的金色）；不传用默认白色。
   final Color? iconColor;
@@ -6226,7 +6538,7 @@ class _RailAction extends StatelessWidget {
           children: <Widget>[
             Icon(
               icon,
-              size: 27,
+              size: iconSize,
               color: iconColor ?? Colors.white.withValues(alpha: 0.94),
               shadows: <Shadow>[
                 Shadow(

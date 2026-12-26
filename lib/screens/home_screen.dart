@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../app_state/tv_prefs.dart';
 import '../data/mock_data.dart';
 import '../models/drama.dart';
 import '../providers/data_providers.dart';
@@ -16,9 +17,16 @@ import '../widgets/page_layout.dart';
 import '../widgets/poster_artwork.dart';
 import '../widgets/section_header.dart';
 import 'drama_detail_screen.dart';
+import 'feedback_screen.dart';
 import 'rank_screen.dart';
 import 'recent_updates_screen.dart';
 import 'search_screen.dart';
+
+/// 首页轮播是否展示：桌面宽窗隐藏（比例失衡、且没有运营位内容），
+/// 电视遥控模式同样隐藏（横幅 PageView 会占掉大半屏并与遥控左右键的
+/// 焦点移动打架）；移动端非遥控保留。抽成纯函数便于在桌面宿主上单测。
+bool homeCarouselVisible({required bool isDesktop, required bool tvMode}) =>
+    !isDesktop && !tvMode;
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key, this.onOpenRankTab, this.onOpenUpdatesTab});
@@ -157,12 +165,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   child: _FallbackBanner(
                     reason: feedValue.fallbackReason,
                     onRetry: _retry,
+                    onFeedback: () =>
+                        openFeedback(context, fallbackReason: feedValue.fallbackReason),
                   ),
                 ),
               ),
-            // 首页轮播：移动端保留；桌面版暂时隐藏（宽窗下横幅比例失衡，
-            // 且当前没有运营位内容）。_HeroCarousel 代码保留，恢复时去掉条件即可。
-            if (!_isDesktop)
+            // 首页轮播：移动端保留；桌面版与电视遥控模式暂时隐藏（宽窗下
+            // 横幅比例失衡，且当前没有运营位内容；电视上还与遥控左右键打架）。
+            // _HeroCarousel 代码保留，恢复时去掉条件即可。读法与搜索页一致，
+            // 切页签回来时会随页面重建重新取值。
+            if (homeCarouselVisible(
+              isDesktop: _isDesktop,
+              tvMode: tvControlModeNotifier.value,
+            ))
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 0),
                 sliver: SliverToBoxAdapter(
@@ -245,11 +260,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 }
 
 /// 降级提示条：真实数据拉取失败时显示原因并允许重试。
+///
+/// 整条点按是重试；右侧「反馈」打开带回退原因的反馈页，一键把诊断
+/// 日志与网络探针发到 GitHub Issue（issue #159 验收时定的规矩）。
 class _FallbackBanner extends StatelessWidget {
-  const _FallbackBanner({required this.reason, required this.onRetry});
+  const _FallbackBanner({
+    required this.reason,
+    required this.onRetry,
+    required this.onFeedback,
+  });
 
   final String reason;
   final VoidCallback onRetry;
+  final VoidCallback onFeedback;
 
   @override
   Widget build(BuildContext context) {
@@ -275,6 +298,23 @@ class _FallbackBanner extends StatelessWidget {
                     fontSize: 11,
                     height: 1.25,
                     color: colors.accentText,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onFeedback,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '反馈',
+                    style: TextStyle(
+                      fontSize: 11,
+                      height: 1.25,
+                      fontWeight: FontWeight.w600,
+                      color: colors.accentText,
+                    ),
                   ),
                 ),
               ),

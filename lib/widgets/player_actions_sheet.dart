@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../app_state/playback_prefs.dart';
 import '../app_state/tv_prefs.dart';
 import '../theme/app_colors.dart';
 
@@ -23,6 +24,9 @@ Future<void> showPlayerActionsSheet(
   required String downloadLabel,
   required bool downloadDone,
   VoidCallback? onDownload,
+  bool showPortraitControls = false,
+  bool showPictureInPicture = false,
+  VoidCallback? onPictureInPicture,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -40,6 +44,9 @@ Future<void> showPlayerActionsSheet(
       downloadLabel: downloadLabel,
       downloadDone: downloadDone,
       onDownload: onDownload,
+      showPortraitControls: showPortraitControls,
+      showPictureInPicture: showPictureInPicture,
+      onPictureInPicture: onPictureInPicture,
     ),
   );
 }
@@ -58,6 +65,9 @@ class PlayerActionsSheet extends StatefulWidget {
     required this.downloadLabel,
     required this.downloadDone,
     this.onDownload,
+    this.showPortraitControls = false,
+    this.showPictureInPicture = false,
+    this.onPictureInPicture,
   });
 
   final bool autoPlay;
@@ -75,6 +85,11 @@ class PlayerActionsSheet extends StatefulWidget {
   final bool downloadDone;
   final VoidCallback? onDownload;
 
+  /// 手机竖屏时展示「竖屏控制栏」三档（issue #161），与设置页共用同一份偏好。
+  final bool showPortraitControls;
+  final bool showPictureInPicture;
+  final VoidCallback? onPictureInPicture;
+
   @override
   State<PlayerActionsSheet> createState() => _PlayerActionsSheetState();
 }
@@ -87,6 +102,58 @@ class _PlayerActionsSheetState extends State<PlayerActionsSheet> {
   void _dismissThen(VoidCallback action) {
     Navigator.of(context).pop();
     action();
+  }
+
+  /// 竖屏控制栏三档选择：叠在当前弹层上，选完只关选择层，
+  /// 本层行值由 [portraitControlsModeNotifier] 监听自动刷新。
+  void _pickPortraitControls(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext context) {
+        return SafeArea(
+          top: false,
+          child: Container(
+            decoration: const BoxDecoration(
+              color: AppTokens.immersiveSurface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const _SheetHandle(),
+                for (final PortraitControlsMode mode
+                    in kPortraitControlsModeOptions)
+                  ValueListenableBuilder<PortraitControlsMode>(
+                    valueListenable: portraitControlsModeNotifier,
+                    builder:
+                        (
+                          BuildContext context,
+                          PortraitControlsMode selected,
+                          Widget? child,
+                        ) => _SheetRow(
+                          icon: Icons.touch_app_rounded,
+                          label: mode.label,
+                          trailing: mode == selected
+                              ? const Icon(
+                                  Icons.check_rounded,
+                                  size: 20,
+                                  color: Colors.white,
+                                )
+                              : null,
+                          onTap: () {
+                            unawaited(savePortraitControlsMode(mode));
+                            Navigator.of(context).pop();
+                          },
+                        ),
+                  ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -157,6 +224,12 @@ class _PlayerActionsSheetState extends State<PlayerActionsSheet> {
                   ? null
                   : () => _dismissThen(widget.onDownload!),
             ),
+            if (widget.showPictureInPicture && widget.onPictureInPicture != null)
+              _SheetRow(
+                icon: Icons.picture_in_picture_alt_rounded,
+                label: '系统悬浮窗播放',
+                onTap: () => _dismissThen(widget.onPictureInPicture!),
+              ),
             _SheetRow(
               icon: Icons.play_circle_outline_rounded,
               label: '自动播放',
@@ -168,6 +241,18 @@ class _PlayerActionsSheetState extends State<PlayerActionsSheet> {
                 },
               ),
             ),
+            // 「竖屏控制栏」：与设置页同一偏好，播放中直接切换当前生效。
+            if (widget.showPortraitControls)
+              ValueListenableBuilder<PortraitControlsMode>(
+                valueListenable: portraitControlsModeNotifier,
+                builder: (BuildContext context, PortraitControlsMode mode, _) =>
+                    _SheetRow(
+                      icon: Icons.touch_app_rounded,
+                      label: '竖屏控制栏',
+                      value: mode.label,
+                      onTap: () => _pickPortraitControls(context),
+                    ),
+              ),
             // 「电视遥控模式」：与设置页同一开关，播放中也能快速切换
             // （issue #88）。iOS 是触屏无遥控场景，不展示。
             if (!kIsWeb && defaultTargetPlatform != TargetPlatform.iOS)

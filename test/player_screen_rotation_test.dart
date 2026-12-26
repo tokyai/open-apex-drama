@@ -24,12 +24,16 @@ import 'support/fake_platform_player.dart';
 void main() {
   final Drama drama = mockFeatured.first;
   late List<FakePlatformPlayer> created;
+  // SystemChannels.platform 的调用记录：守「安卓全屏只下发 portraitUp」
+  // 这条核心行为，回归成 landscape 测试也会红。
+  final List<MethodCall> platformCalls = <MethodCall>[];
   // 每个测试最多 addPointer 一次的鼠标指针，revealControls 反复复用。
   TestGesture? mousePointer;
   bool pointerAdded = false;
 
   setUp(() {
     created = <FakePlatformPlayer>[];
+    platformCalls.clear();
     mousePointer = null;
     pointerAdded = false;
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -55,7 +59,11 @@ void main() {
     }
   }
 
-  Future<void> pumpPlayer(WidgetTester tester) async {
+  Future<void> pumpPlayer(
+    WidgetTester tester, {
+    Size physicalSize = const Size(1280, 720),
+    double devicePixelRatio = 1,
+  }) async {
     // 窗口全屏链路要能走完：没有 mock 时 setTitleBarStyle 的 Future
     // 永不完成，_windowBusy 卡死，旋转与全屏全部失效。
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -67,8 +75,22 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(const MethodChannel('window_manager'), null);
     });
-    tester.view.physicalSize = const Size(1280, 720);
-    tester.view.devicePixelRatio = 1;
+    // _restorePortraitBeforePop 会 await setEnabledSystemUIMode；
+    // 测试环境没人应答该通道时 Future 永不完成，退页回调卡死。
+    // 必须用 SystemChannels.platform（JSON 编解码），自建同名通道编解码不符。
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (
+          MethodCall call,
+        ) async {
+          platformCalls.add(call);
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+    tester.view.physicalSize = physicalSize;
+    tester.view.devicePixelRatio = devicePixelRatio;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       ProviderScope(
@@ -81,9 +103,13 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.light,
-          // 镜像 ApexApp.builder：旋转 scope 包住整个导航器。
-          builder: (BuildContext context, Widget? child) =>
-              ScreenRotationScope(child: child ?? const SizedBox.shrink()),
+          // 镜像 ApexApp.builder：旋转 scope 包住整个导航器，rotateInsets
+          // 与生产装配一致（仅安卓真），桌面用例在平台覆盖下自然为假。
+          builder: (BuildContext context, Widget? child) => ScreenRotationScope(
+            rotateInsets:
+                !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+            child: child ?? const SizedBox.shrink(),
+          ),
           // 播放页要从壳页 push 进来：maybePop 对首条路由不生效，
           // home 直放 PlayerScreen 会让「返回」按钮点不动。
           home: Scaffold(
@@ -144,6 +170,14 @@ void main() {
   /// 旋转按钮按图标定位：IconButton 的 Tooltip 会生成独立的 RawTooltip
   /// 节点，find.byTooltip 命中的盒子不是按钮本体，tap 会落空。
   Finder rotateButtonFinder() => find.byIcon(Icons.screen_rotation_alt_rounded);
+
+  /// mark 之后下发的方向请求参数串（DeviceOrientation 索引：
+  /// 按枚举名断言，如 [DeviceOrientation.portraitUp]）。
+  List<String> orientationArgsSince(int mark) => platformCalls
+      .skip(mark)
+      .where((MethodCall c) => c.method == 'SystemChrome.setPreferredOrientations')
+      .map((MethodCall c) => '${c.arguments}')
+      .toList();
 
   /// 收尾：分轮推进假时钟，让播放页遗留的自动隐藏 / 预取计时器走完，
   /// 避免 "Timer is still pending" 的 invariant 失败。
@@ -223,6 +257,118 @@ void main() {
       await tester.pumpAndSettle();
       expect(screenRotationTurns.value, 0);
       expect(find.byType(RotatedBox), findsNothing);
+      await settle(tester);
+    });
+  });
+
+  /// 安卓手机伪全屏（issue #160）：点全屏不再请求系统横屏，
+  /// 改整树旋转 90°；再点退出全屏时旋转复位。
+  testWidgets('安卓手机点全屏：整树旋转进场，再点退出全屏复位', (WidgetTester tester) {
+    return runOnPlatform(tester, TargetPlatform.android, () async {
+      await pumpPlayer(
+        tester,
+        physicalSize: const Size(390, 844),
+        devicePixelRatio: 1,
+      );
+      created.last.emitVideoSize(1280, 720);
+      await tester.pumpAndSettle();
+      expect(screenRotationTurns.value, 0);
+
+      final int enterMark = platformCalls.length;
+      await tester.tap(find.byKey(const Key('portrait-fullscreen-hint')));
+      await tester.pumpAndSettle();
+      expect(screenRotationTurns.value, 1, reason: '应改走整树旋转而非系统横屏');
+      expect(find.byType(RotatedBox), findsWidgets);
+      // 核心守门：进入只下发 portraitUp，绝不下发 landscape，
+      // 否则窗口 resize 冻帧（#160）会从这条通道回归。
+      expect(orientationArgsSince(enterMark), ['[DeviceOrientation.portraitUp]']);
+
+      final int exitMark = platformCalls.length;
+      await tester.tap(find.byIcon(Icons.fullscreen_exit_rounded).first);
+      await tester.pumpAndSettle();
+      expect(screenRotationTurns.value, 0, reason: '退出全屏必须复位旋转');
+      expect(find.byType(RotatedBox), findsNothing);
+      expect(orientationArgsSince(exitMark), ['[DeviceOrientation.portraitUp]']);
+
+      await created.last.pause();
+      await tester.pump();
+      await settle(tester);
+    });
+  });
+
+  /// 安卓手机伪全屏下按返回：先复位旋转再退页（退页转场不经历旋转帧）。
+  testWidgets('安卓手机伪全屏返回：旋转复位后退页', (WidgetTester tester) {
+    return runOnPlatform(tester, TargetPlatform.android, () async {
+      await pumpPlayer(
+        tester,
+        physicalSize: const Size(390, 844),
+        devicePixelRatio: 1,
+      );
+      created.last.emitVideoSize(1280, 720);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('portrait-fullscreen-hint')));
+      await tester.pumpAndSettle();
+      expect(screenRotationTurns.value, 1);
+
+      // 控制层可能已自动隐藏（回箭头在隐藏时不可点）：点画面唤出，
+      // 只推进短时不让它再次收起。
+      await tester.tap(find.byType(PlayerScreen));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
+      // _restorePortraitBeforePop 的轮询/延时靠假时钟推进：
+      // pumpAndSettle 在无待绘帧时会提前停住，走显式 pump 循环。
+      for (int i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      await tester.pumpAndSettle();
+      expect(screenRotationTurns.value, 0);
+      expect(find.byType(PlayerScreen), findsNothing);
+      expect(tester.takeException(), isNull);
+      await settle(tester);
+    });
+  });
+
+  /// 安卓手机物理横屏先行：窗口已是横屏时点全屏图标只认领全屏态，
+  /// 不下发竖屏锁（会触发窗口转回竖屏的 resize，即 #160 的冻帧路径），
+  /// 也不设整树旋转；再点一次才按原行为下发 portraitUp 回竖屏。
+  testWidgets('安卓手机物理横屏先行：点全屏不下发竖屏锁、不设旋转', (WidgetTester tester) {
+    return runOnPlatform(tester, TargetPlatform.android, () async {
+      await pumpPlayer(
+        tester,
+        physicalSize: const Size(390, 844),
+        devicePixelRatio: 1,
+      );
+      created.last.emitVideoSize(1280, 720);
+      await tester.pumpAndSettle();
+
+      // 物理转横：窗口尺寸变横屏，走宽布局，全屏图标呈退出态。
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpAndSettle();
+      expect(screenRotationTurns.value, 0);
+
+      final int enterMark = platformCalls.length;
+      await tester.tap(find.byIcon(Icons.fullscreen_exit_rounded).first);
+      await tester.pumpAndSettle();
+      expect(screenRotationTurns.value, 0, reason: '物理横屏已是横屏，不应再设整树旋转');
+      expect(
+        orientationArgsSince(enterMark),
+        isEmpty,
+        reason: '不应下发 portraitUp 让窗口转回竖屏（resize 冻帧）',
+      );
+
+      final int exitMark = platformCalls.length;
+      await tester.tap(find.byIcon(Icons.fullscreen_exit_rounded).first);
+      await tester.pumpAndSettle();
+      expect(screenRotationTurns.value, 0);
+      expect(
+        orientationArgsSince(exitMark),
+        ['[DeviceOrientation.portraitUp]'],
+        reason: '退出全屏才下发 portraitUp 回竖屏',
+      );
+
+      await created.last.pause();
+      await tester.pump();
       await settle(tester);
     });
   });

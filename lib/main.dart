@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
 import 'app_state/appearance.dart';
+import 'app_state/boss_key_prefs.dart';
 import 'app_state/cast_prefs.dart';
 import 'app_state/category_prefs.dart';
 import 'app_state/danmaku_prefs.dart';
@@ -79,6 +80,7 @@ Future<void> main() async {
   await loadAppearance();
   await loadProfile();
   await loadPlaybackPrefs();
+  await loadBossKeyPrefs();
   // 视频兼容输出（issue #150）：名单设备首次启动自动开启、已选过以手动
   // 为准，然后在任何播放器创建前把选择下发原生置位。非名单设备下发
   // false（原生默认即 false，无行为变化）。
