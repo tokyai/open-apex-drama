@@ -27,6 +27,7 @@ Future<void> showPlayerActionsSheet(
   bool showPortraitControls = false,
   bool showPictureInPicture = false,
   VoidCallback? onPictureInPicture,
+  bool showLandscapeGesture = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -47,6 +48,7 @@ Future<void> showPlayerActionsSheet(
       showPortraitControls: showPortraitControls,
       showPictureInPicture: showPictureInPicture,
       onPictureInPicture: onPictureInPicture,
+      showLandscapeGesture: showLandscapeGesture,
     ),
   );
 }
@@ -68,6 +70,7 @@ class PlayerActionsSheet extends StatefulWidget {
     this.showPortraitControls = false,
     this.showPictureInPicture = false,
     this.onPictureInPicture,
+    this.showLandscapeGesture = false,
   });
 
   final bool autoPlay;
@@ -89,6 +92,9 @@ class PlayerActionsSheet extends StatefulWidget {
   final bool showPortraitControls;
   final bool showPictureInPicture;
   final VoidCallback? onPictureInPicture;
+
+  /// 手机横屏时展示「横屏上下滑动」两档（issue #175），与设置页同一偏好。
+  final bool showLandscapeGesture;
 
   @override
   State<PlayerActionsSheet> createState() => _PlayerActionsSheetState();
@@ -156,6 +162,58 @@ class _PlayerActionsSheetState extends State<PlayerActionsSheet> {
     );
   }
 
+  /// 横屏上下滑动两档选择（issue #175）：与竖屏控制栏同一叠层选择模式，
+  /// 选完只关选择层，本层行值由 [landscapeVerticalGestureNotifier] 刷新。
+  void _pickLandscapeGesture(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext context) {
+        return SafeArea(
+          top: false,
+          child: Container(
+            decoration: const BoxDecoration(
+              color: AppTokens.immersiveSurface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const _SheetHandle(),
+                for (final LandscapeVerticalGesture mode
+                    in kLandscapeVerticalGestureOptions)
+                  ValueListenableBuilder<LandscapeVerticalGesture>(
+                    valueListenable: landscapeVerticalGestureNotifier,
+                    builder:
+                        (
+                          BuildContext context,
+                          LandscapeVerticalGesture selected,
+                          Widget? child,
+                        ) => _SheetRow(
+                          icon: Icons.swap_vert_rounded,
+                          label: mode.label,
+                          trailing: mode == selected
+                              ? const Icon(
+                                  Icons.check_rounded,
+                                  size: 20,
+                                  color: Colors.white,
+                                )
+                              : null,
+                          onTap: () {
+                            unawaited(saveLandscapeVerticalGesture(mode));
+                            Navigator.of(context).pop();
+                          },
+                        ),
+                  ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final String quality = widget.qualityLabel.isEmpty
@@ -168,8 +226,10 @@ class _PlayerActionsSheetState extends State<PlayerActionsSheet> {
           color: AppTokens.immersiveSurface,
           borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        // 横屏时手势设置和 Android 悬浮窗入口可同时出现，矮屏需能滚动到底部。
+        child: ListView(
+          shrinkWrap: true,
+          padding: EdgeInsets.zero,
           children: <Widget>[
             const _SheetHandle(),
             Padding(
@@ -251,6 +311,23 @@ class _PlayerActionsSheetState extends State<PlayerActionsSheet> {
                       label: '竖屏控制栏',
                       value: mode.label,
                       onTap: () => _pickPortraitControls(context),
+                    ),
+              ),
+            // 「横屏上下滑动」：与设置页同一偏好，播放中直接切换当前生效
+            // （issue #175）；只在手机横屏展示。
+            if (widget.showLandscapeGesture)
+              ValueListenableBuilder<LandscapeVerticalGesture>(
+                valueListenable: landscapeVerticalGestureNotifier,
+                builder:
+                    (
+                      BuildContext context,
+                      LandscapeVerticalGesture mode,
+                      _,
+                    ) => _SheetRow(
+                      icon: Icons.swap_vert_rounded,
+                      label: '横屏上下滑动',
+                      value: mode.label,
+                      onTap: () => _pickLandscapeGesture(context),
                     ),
               ),
             // 「电视遥控模式」：与设置页同一开关，播放中也能快速切换

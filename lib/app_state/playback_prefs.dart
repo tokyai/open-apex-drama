@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../player/super_resolution.dart';
 import '../services/device_profile.dart';
 
 /// 全局播放偏好：倍速、自动连播、默认清晰度、每栏集数、桌面预加载、视频兼容输出。
@@ -64,6 +65,40 @@ PortraitControlsMode portraitControlsModeFromName(String? name) {
   return kDefaultPortraitControlsMode;
 }
 
+/* 横屏上下滑动（issue #175）：同一根竖轴只能做一件事，二选一。
+ * - brightnessVolume：左半屏调亮度、右半屏调（播放器）音量。★默认★
+ * - swipeEpisode：沿用旧行为，上下滑跟手切集（issue #32）。
+ * 只影响手机横屏；竖屏保持上下滑切集不变。仅本地偏好，不进 WebDAV 同步。
+ */
+enum LandscapeVerticalGesture { brightnessVolume, swipeEpisode }
+
+extension LandscapeVerticalGestureLabel on LandscapeVerticalGesture {
+  String get label => switch (this) {
+    LandscapeVerticalGesture.brightnessVolume => '亮度/音量',
+    LandscapeVerticalGesture.swipeEpisode => '上下切集',
+  };
+}
+
+const List<LandscapeVerticalGesture> kLandscapeVerticalGestureOptions =
+    <LandscapeVerticalGesture>[
+      LandscapeVerticalGesture.brightnessVolume,
+      LandscapeVerticalGesture.swipeEpisode,
+    ];
+
+const LandscapeVerticalGesture kDefaultLandscapeVerticalGesture =
+    LandscapeVerticalGesture.brightnessVolume;
+
+final ValueNotifier<LandscapeVerticalGesture> landscapeVerticalGestureNotifier =
+    ValueNotifier<LandscapeVerticalGesture>(kDefaultLandscapeVerticalGesture);
+
+LandscapeVerticalGesture landscapeVerticalGestureFromName(String? name) {
+  for (final LandscapeVerticalGesture mode
+      in LandscapeVerticalGesture.values) {
+    if (mode.name == name) return mode;
+  }
+  return kDefaultLandscapeVerticalGesture;
+}
+
 /// 视频兼容输出（issue #150）：开启后播放器视频输出走 SurfaceTexture
 /// 分支，绕开部分盒子 HEVC 硬解向 ImageReader Surface 分配缓冲失败
 /// 而回退软解的问题。默认关；名单设备首次启动自动开启（见
@@ -81,7 +116,18 @@ const String _kDefinitionKey = 'playback.definition.v1';
 const String _windowsPreloadKey = 'playback.windowsPreload.v1';
 const String _kSurfaceCompatKey = 'playback.surfaceTextureCompat.v1';
 const String _kPortraitControlsKey = 'playback.portraitControls.v1';
+const String _kLandscapeGestureKey = 'playback.landscapeVerticalGesture.v1';
+const String _kSrModeKey = 'playback.superResolutionMode.v1';
+const String _kSrTierKey = 'playback.superResolutionTier.v1';
 bool windowsPreloadEnabled = true;
+
+/// 超分偏好字符串 key（默认关闭、性能档）；枚举解析在 `player/super_resolution.dart`。
+final ValueNotifier<String> superResolutionModeNotifier = ValueNotifier<String>(
+  'off',
+);
+final ValueNotifier<String> superResolutionTierNotifier = ValueNotifier<String>(
+  'performance',
+);
 
 /// 桌面端下一集预加载：只用 desktop 播放链路，设置页按平台展示。
 /// 非 Windows（macOS）不读该值，保持播放页原有行为。
@@ -147,6 +193,9 @@ Future<void> loadPlaybackPrefs() async {
     portraitControlsModeNotifier.value = portraitControlsModeFromName(
       prefs.getString(_kPortraitControlsKey),
     );
+    landscapeVerticalGestureNotifier.value = landscapeVerticalGestureFromName(
+      prefs.getString(_kLandscapeGestureKey),
+    );
     final Object? surfaceCompat = prefs.get(_kSurfaceCompatKey);
     if (surfaceCompat is bool) {
       _surfaceTextureCompatConfigured = true;
@@ -159,14 +208,73 @@ Future<void> loadPlaybackPrefs() async {
     if (rate != null && rate > 0) {
       playbackRateNotifier.value = rate;
     }
+    if (superResolutionSupported) {
+      final SuperResolutionMode mode = SuperResolutionMode.fromStorage(
+        prefs.getString(_kSrModeKey),
+      );
+      final bool modeAvailable =
+          mode == SuperResolutionMode.off ||
+          superResolutionModeSupportedForPlatform(defaultTargetPlatform, mode);
+      superResolutionModeNotifier.value = modeAvailable
+          ? mode.storageValue
+          : SuperResolutionMode.off.storageValue;
+      superResolutionTierNotifier.value = SuperResolutionTier.fromStorage(
+        prefs.getString(_kSrTierKey),
+      ).storageValue;
+    } else {
+      superResolutionModeNotifier.value = 'off';
+      superResolutionTierNotifier.value = 'performance';
+    }
   } catch (_) {
     episodesPerPageNotifier.value = kDefaultEpisodesPerPage;
     playbackRateNotifier.value = kDefaultPlaybackRate;
     autoPlayNotifier.value = true;
     preferredDefinitionNotifier.value = '';
     portraitControlsModeNotifier.value = kDefaultPortraitControlsMode;
+    landscapeVerticalGestureNotifier.value = kDefaultLandscapeVerticalGesture;
     _surfaceTextureCompatConfigured = false;
     surfaceTextureCompatNotifier.value = false;
+    superResolutionModeNotifier.value = 'off';
+    superResolutionTierNotifier.value = 'performance';
+  }
+}
+
+/// 记住超分模式选择（仅支持超分的平台消费）。
+Future<void> saveSuperResolutionMode(String mode) async {
+  final SuperResolutionMode parsed = SuperResolutionMode.fromStorage(mode);
+  final bool available =
+      superResolutionSupported &&
+      (parsed == SuperResolutionMode.off ||
+          superResolutionModeSupportedForPlatform(
+            defaultTargetPlatform,
+            parsed,
+          ));
+  if (!available) {
+    superResolutionModeNotifier.value = 'off';
+    return;
+  }
+  superResolutionModeNotifier.value = parsed.storageValue;
+  try {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kSrModeKey, parsed.storageValue);
+  } catch (_) {
+    // 落盘失败不影响本次播放。
+  }
+}
+
+/// 记住超分档位（performance / quality）。
+Future<void> saveSuperResolutionTier(String tier) async {
+  if (!superResolutionSupported) {
+    superResolutionTierNotifier.value = 'performance';
+    return;
+  }
+  final SuperResolutionTier parsed = SuperResolutionTier.fromStorage(tier);
+  superResolutionTierNotifier.value = parsed.storageValue;
+  try {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kSrTierKey, parsed.storageValue);
+  } catch (_) {
+    // 落盘失败不影响本次播放。
   }
 }
 
@@ -201,6 +309,17 @@ Future<void> savePortraitControlsMode(PortraitControlsMode mode) async {
   try {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kPortraitControlsKey, mode.name);
+  } catch (_) {
+    // 落盘失败不影响本次播放。
+  }
+}
+
+/// 记住横屏上下滑动行为；落盘失败仍沿用本次选择。
+Future<void> saveLandscapeVerticalGesture(LandscapeVerticalGesture mode) async {
+  landscapeVerticalGestureNotifier.value = mode;
+  try {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kLandscapeGestureKey, mode.name);
   } catch (_) {
     // 落盘失败不影响本次播放。
   }

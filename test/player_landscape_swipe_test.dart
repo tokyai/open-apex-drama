@@ -1,3 +1,4 @@
+import 'package:apexduanju/app_state/playback_prefs.dart';
 import 'package:apexduanju/data/mock_data.dart';
 import 'package:apexduanju/data/repository/mock_repositories.dart';
 import 'package:apexduanju/player/player_environment.dart';
@@ -18,11 +19,16 @@ import 'support/fake_platform_player.dart';
 /// - 锁定态不切集；
 /// - 切集前控制层已收起时，切集途中的暂停不把控制层弹出来；
 ///   切集前控制层可见（或用户自己暂停）时行为不变。
+///
+/// 横屏默认竖滑已改亮度/音量（issue #175）；本文件锁定「上下切集」
+/// 偏好档下的旧行为，亮度/音量档走 player_landscape_adjust_test.dart。
 void main() {
   late List<FakePlatformPlayer> created;
 
   setUp(() {
     created = <FakePlatformPlayer>[];
+    landscapeVerticalGestureNotifier.value =
+        LandscapeVerticalGesture.swipeEpisode;
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 

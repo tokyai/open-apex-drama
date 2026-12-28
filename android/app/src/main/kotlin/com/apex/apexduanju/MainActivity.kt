@@ -23,6 +23,7 @@ import java.io.File
  * 应用内更新：验证 APK，并在安装授权页返回后通知 Flutter。
  * 实际安装仍交给系统安装器（open_filex 拉起）。
  * 另有设备环境通道：区分安卓手机 / 平板与电视 / 盒子（电视遥控模式默认值）。
+ * 另有亮度通道（issue #175）：播放页横屏左半屏竖滑调本窗口亮度。
  */
 class MainActivity : FlutterActivity() {
     private var coreRuntime: CoreRuntime? = null
@@ -35,6 +36,7 @@ class MainActivity : FlutterActivity() {
         const val CHANNEL = "apexduanju/install"
         const val DEVICE_CHANNEL = "apexduanju/device"
         const val PICTURE_IN_PICTURE_CHANNEL = "apexduanju/picture_in_picture"
+        const val SCREEN_CHANNEL = "apexduanju/screen"
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -93,6 +95,25 @@ class MainActivity : FlutterActivity() {
                     result.success(false)
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SCREEN_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getBrightness" -> result.success(currentScreenBrightness())
+                    "setBrightness" -> {
+                        val value = call.argument<Double>("value")?.toFloat()
+                        if (value != null) {
+                            setWindowBrightness(value.coerceIn(0f, 1f))
+                        }
+                        result.success(null)
+                    }
+                    "resetBrightness" -> {
+                        // -1 表示跟随系统；退出播放页时复位，避免残留到其他页面。
+                        setWindowBrightness(-1f)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     /** 解绑当前 Activity 的海报请求，避免复用引擎时持有旧页面。 */
@@ -104,6 +125,33 @@ class MainActivity : FlutterActivity() {
         posters?.dispose()
         posters = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    /**
+     * 本窗口当前有效亮度（issue #175）：窗口属性已设过（>= 0）直接返回，
+     * 否则读系统亮度换算；读不到（个别 ROM 限制）返回 null，Dart 侧兜底。
+     */
+    private fun currentScreenBrightness(): Float? {
+        val windowBrightness = window?.attributes?.screenBrightness ?: -1f
+        if (windowBrightness >= 0f) {
+            return windowBrightness
+        }
+        return try {
+            val systemBrightness = Settings.System.getInt(
+                contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS,
+            )
+            systemBrightness / 255f
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 设置本窗口亮度并生效到窗口（issue #175）。 */
+    private fun setWindowBrightness(value: Float) {
+        val lp = window?.attributes ?: return
+        lp.screenBrightness = value
+        window.attributes = lp
     }
 
     /**
