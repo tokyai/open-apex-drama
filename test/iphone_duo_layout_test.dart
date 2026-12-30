@@ -286,6 +286,8 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 500));
+    // 筛选面板返回后才发起分类列表请求，需让 mock 的第二段延迟也结束。
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     expect(
       find.descendant(
