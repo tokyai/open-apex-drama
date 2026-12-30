@@ -128,19 +128,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('壳层：1.10.3 不弹通道引导，未选通道也能收到下一版提示', (tester) async {
+  testWidgets('壳层：1.12.0 不弹通道引导，未选通道也能收到下一版提示', (tester) async {
     PackageInfo.setMockInitialValues(
       appName: 'ApexDrama',
       packageName: 'com.apex.apexduanju',
-      version: '1.10.3',
-      buildNumber: '203',
+      version: '1.12.0',
+      buildNumber: '220',
       buildSignature: '',
     );
     SharedPreferences.setMockInitialValues(<String, Object>{
       'update.checkedAt.prerelease': DateTime.now().millisecondsSinceEpoch,
-      'update.version.prerelease': '1.10.4',
+      'update.version.prerelease': '1.12.1',
       'update.downloadUrl.prerelease':
-          'https://github.com/Sxuan-Coder/open-apex-drama/releases/tag/v1.10.4',
+          'https://github.com/Sxuan-Coder/open-apex-drama/releases/tag/v1.12.1',
       'update.isPrerelease.prerelease': true,
     });
     await loadUpdateChannel();
@@ -149,7 +149,7 @@ void main() {
     expect(find.byType(UpdateChannelGuide), findsNothing);
     expect(updateChannelChosenNotifier.value, isFalse);
     expect(guidePostponedVersion, isNull);
-    expect(find.textContaining('发现新版本 v1.10.4'), findsOneWidget);
+    expect(find.textContaining('发现新版本 v1.12.1'), findsOneWidget);
     await tester.tap(find.text('稍后'));
     await flushTimers(tester);
   });

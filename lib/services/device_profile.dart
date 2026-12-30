@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 /// 设备环境探测：目前只服务于「电视遥控模式」的默认值（issue #88）——
 /// 区分安卓手机 / 平板（触屏）与安卓电视 / 盒子（遥控器）。
@@ -65,6 +66,34 @@ Future<bool> showTvSystemKeyboard() async {
   } on PlatformException {
     return false;
   }
+}
+
+/// 遥控模式下把输入框内的上 / 下方向键改成移动焦点（issue #173）。
+///
+/// 输入框获焦后，Flutter 默认把方向键绑成光标移动：单行框里按上 / 下
+/// 只会把光标移到行首 / 行尾并消费事件，焦点永远走不到下一行——多行
+/// 表单里只有首尾两行够得着，中间的填不了。调用方须先判遥控模式，
+/// 且要在输入框外层 Focus 的 onKeyEvent 里调用（事件先冒泡到外层，
+/// 再轮到 EditableText 的快捷键）；左右方向键保留光标移动。
+/// 方向键以外的按键、以及没有可用方向时返回 false 交回原处理。
+bool moveFocusOnTvArrowKey(FocusNode node, KeyEvent event) {
+  if (event is! KeyDownEvent) {
+    return false;
+  }
+  final TraversalDirection? direction = switch (event.logicalKey) {
+    LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+    LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+    _ => null,
+  };
+  if (direction == null) {
+    return false;
+  }
+  final BuildContext? context = node.context;
+  if (context == null) {
+    return false;
+  }
+  Actions.invoke(context, DirectionalFocusIntent(direction));
+  return true;
 }
 
 /// 当前设备是否在视频输出兼容名单上（issue #150）。

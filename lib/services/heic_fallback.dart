@@ -18,7 +18,8 @@ import 'package:flutter/foundation.dart';
 ///
 @visibleForTesting
 const List<String> kHeicBrands = <String>[
-  'heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mif1', 'msf1', 'mif2',
+  'heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'hevm', 'hevs',
+  'mif1', 'msf1', 'mif2',
 ];
 
 bool _isHeifBrand(List<int> bytes, int offset) {
@@ -59,10 +60,10 @@ bool looksLikeHeic(Uint8List header) {
   return false;
 }
 
-/// 快速读文件头并判断是否 HEIC；读失败按非 HEIC 处理。
+/// 读文件头判断是否 HEIC；读失败返回 null（未知），由调用方决定保守策略。
 ///
 /// 读 64 字节以覆盖兼容品牌列表较长的封装器。
-Future<bool> fileLooksLikeHeic(String path) async {
+Future<bool?> probeHeicFile(String path) async {
   try {
     final RandomAccessFile f = await File(path).open();
     try {
@@ -72,8 +73,13 @@ Future<bool> fileLooksLikeHeic(String path) async {
       await f.close();
     }
   } catch (_) {
-    return false;
+    return null;
   }
+}
+
+/// 快速读文件头并判断是否 HEIC；读失败按非 HEIC 处理。
+Future<bool> fileLooksLikeHeic(String path) async {
+  return await probeHeicFile(path) ?? false;
 }
 
 /// 解码结果：RGBA 像素与尺寸。

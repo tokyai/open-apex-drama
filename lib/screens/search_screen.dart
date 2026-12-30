@@ -355,7 +355,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
       // 片源栏按整屏宽度计算边距，放在左右分栏外，避免右栏被挤满。
       content = Column(
         children: <Widget>[
-          if (sourceTabs != null) sourceTabs,
+          ?sourceTabs,
           Expanded(child: _buildTvLayout(context, horizontal, bodySlivers)),
         ],
       );

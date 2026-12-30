@@ -98,10 +98,10 @@ void main() {
     test('从未选过、未推迟过时弹', () {
       expect(show(), isTrue);
     });
-    test('仅 1.10.3 跳过通道引导，下一版仍按用户选择判断', () {
-      expect(show(current: '1.10.3'), isFalse);
-      expect(show(current: '1.10.4'), isTrue);
-      expect(show(current: '1.10.4', chosen: true), isFalse);
+    test('仅 1.12.0 跳过通道引导，下一版仍按用户选择判断', () {
+      expect(show(current: '1.12.0'), isFalse);
+      expect(show(current: '1.12.1'), isTrue);
+      expect(show(current: '1.12.1', chosen: true), isFalse);
     });
     test('已显式选过通道时不弹', () {
       expect(show(chosen: true), isFalse);

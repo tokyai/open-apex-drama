@@ -42,9 +42,6 @@ class ApexApp extends StatelessWidget {
         // MediaQuery 会按 view.displayFeatures 覆盖掉桥接发布的值。
         builder: (BuildContext context, Widget? child) => FoldableScope(
           child: ScreenRotationScope(
-            // 只有安卓需要伪横屏的安全区轮转；桌面/iOS 维持原样（issue #160）。
-            rotateInsets:
-                !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
             child: FocusRingOverlay(child: child ?? const SizedBox.shrink()),
           ),
         ),
