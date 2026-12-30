@@ -1,10 +1,11 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/drama.dart';
+import 'heic_thumbnail_cache.dart';
 
 /// 封面磁盘缓存：按剧集 ID 建键，重启后直接复用本地文件。
 ///
@@ -48,34 +49,60 @@ class CoverCache {
         .map((FileResponse info) => File((info as FileInfo).file.path));
   }
 
-  /// 清空封面缓存（磁盘）。测试注入的实现不处理。
+  /// 清空封面缓存（磁盘），并一并清掉 Android HEIC 缩略图。
+  ///
+  /// 任一步失败都会在清理完另一部分后抛出，调用方可提示清理失败。
   Future<void> clear() async {
-    if (_fetch != null) {
-      return;
+    Object? error;
+    StackTrace? stackTrace;
+    try {
+      if (_fetch == null) {
+        await (_real ??= _createManager()).emptyCache();
+      }
+    } catch (caught, stack) {
+      error = caught;
+      stackTrace = stack;
     }
-    await (_real ??= _createManager()).emptyCache();
+    bool thumbsCleared = false;
+    try {
+      thumbsCleared = await HeicThumbnailCache.instance.clear();
+    } catch (caught, stack) {
+      debugPrint('[cover-cache] HEIC 缩略图清理异常：$caught');
+      error ??= caught;
+      stackTrace ??= stack;
+    }
+    if (!thumbsCleared) {
+      debugPrint('[cover-cache] HEIC 缩略图清理失败');
+      error ??= StateError('HEIC 缩略图缓存清理失败');
+    }
+    if (error != null) {
+      Error.throwWithStackTrace(error, stackTrace ?? StackTrace.current);
+    }
   }
 
-  /// 估算封面缓存占用（字节）。统计失败时返回 null。
+  /// 估算封面缓存占用（字节），含 Android HEIC 缩略图。统计失败时返回 null。
   Future<int?> sizeBytes() async {
     if (_fetch != null) {
-      return null;
+      return HeicThumbnailCache.instance.sizeBytes();
     }
     try {
       final Directory base = await getTemporaryDirectory();
       final Directory dir = Directory(
         '${base.path}${Platform.pathSeparator}$_cacheKey',
       );
-      if (!await dir.exists()) {
-        return 0;
-      }
       int total = 0;
-      await for (final FileSystemEntity entity in dir.list(recursive: true)) {
-        if (entity is File) {
-          total += await entity.length();
+      if (await dir.exists()) {
+        await for (final FileSystemEntity entity in dir.list(recursive: true)) {
+          if (entity is File) {
+            total += await entity.length();
+          }
         }
       }
-      return total;
+      final int? thumbs = await HeicThumbnailCache.instance.sizeBytes();
+      if (thumbs == null) {
+        return null;
+      }
+      return total + thumbs;
     } catch (_) {
       return null;
     }

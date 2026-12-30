@@ -2,6 +2,7 @@ package com.apex.apexduanju
 
 import android.app.PictureInPictureParams
 import android.app.UiModeManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -24,6 +25,8 @@ import java.io.File
  * 实际安装仍交给系统安装器（open_filex 拉起）。
  * 另有设备环境通道：区分安卓手机 / 平板与电视 / 盒子（电视遥控模式默认值）。
  * 另有亮度通道（issue #175）：播放页横屏左半屏竖滑调本窗口亮度。
+ * 另有图片通道（apexduanju/image）：后台线程把 HEIC 封面解码成 JPEG 缩略图，
+ * 避免 Flutter 的 AndroidImageGenerator 在 UI 线程等 HEVC 头解码。
  */
 class MainActivity : FlutterActivity() {
     private var coreRuntime: CoreRuntime? = null
@@ -37,7 +40,11 @@ class MainActivity : FlutterActivity() {
         const val DEVICE_CHANNEL = "apexduanju/device"
         const val PICTURE_IN_PICTURE_CHANNEL = "apexduanju/picture_in_picture"
         const val SCREEN_CHANNEL = "apexduanju/screen"
+        const val IMAGE_CHANNEL = "apexduanju/image"
     }
+
+    private val imageChannel = HeicImageChannel()
+    private var imageMethodChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -114,6 +121,27 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        imageMethodChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, IMAGE_CHANNEL)
+                .also { it.setMethodCallHandler(imageChannel::handle) }
+    }
+
+    override fun onDestroy() {
+        imageMethodChannel?.setMethodCallHandler(null)
+        imageMethodChannel = null
+        imageChannel.dispose()
+        super.onDestroy()
+    }
+
+    /**
+     * 忽略切后台的 TRIM_MEMORY_UI_HIDDEN（20），避免 Flutter 清空 ImageCache
+     * 导致返回时整页封面重新解码卡顿（issue #179）；真正的低内存档仍转发。
+     */
+    override fun onTrimMemory(level: Int) {
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            return
+        }
+        super.onTrimMemory(level)
     }
 
     /** 解绑当前 Activity 的海报请求，避免复用引擎时持有旧页面。 */

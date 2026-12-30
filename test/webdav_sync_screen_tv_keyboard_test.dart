@@ -96,4 +96,94 @@ void main() {
 
     expect(calls, isNot(contains('showKeyboard')));
   });
+
+  Future<void> pumpTvScreen(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: WebDavSyncScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  String? focusedLabel() => FocusManager.instance.primaryFocus?.debugLabel;
+
+  // issue #173：遥控模式下焦点进了输入框后，上下方向键被 EditableText
+  // 当成光标移动吃掉，焦点困在框内走不到下一行——只有首尾两行够得着，
+  // 中间的账号 / 应用密码永远选不中。必须全程用方向键验证框间移动，
+  // 只用 tap 点字段测不出来（#167 的测试正是这么漏的）。
+  testWidgets('遥控模式：纯方向键从下方逆行走完四个输入框', (
+    WidgetTester tester,
+  ) async {
+    tvControlModeNotifier.value = true;
+    await pumpTvScreen(tester);
+
+    // 先往下走到页面下方的单选行区（真实用户从页面顶部下来时先落到这里）。
+    for (int i = 0; i < 2; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+    }
+    // 再逐个按上方向键：单选行 → 保存按钮 → 文件夹 → 密码 → 账号 → 服务器。
+    final List<String?> visited = <String?>[];
+    for (int i = 0; i < 24; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      final String? label = focusedLabel();
+      if (visited.isEmpty || visited.last != label) {
+        visited.add(label);
+      }
+      if (label == 'webdav.server') {
+        break;
+      }
+    }
+    expect(visited, containsAllInOrder(<String?>[
+      'webdav.dir',
+      'webdav.password',
+      'webdav.username',
+      'webdav.server',
+    ]));
+  });
+
+  testWidgets('遥控模式：已聚焦时按向下方向键逐个移到下一个输入框', (
+    WidgetTester tester,
+  ) async {
+    tvControlModeNotifier.value = true;
+    await pumpTvScreen(tester);
+
+    // 点一下服务器框定位起点，之后全程只用方向键。
+    await tester.tap(find.byType(TextField).at(0));
+    await tester.pumpAndSettle();
+    expect(focusedLabel(), 'webdav.server');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(focusedLabel(), 'webdav.username');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(focusedLabel(), 'webdav.password');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(focusedLabel(), 'webdav.dir');
+  });
+
+  testWidgets('非遥控模式：输入框内方向键仍是光标移动，不跳焦点', (
+    WidgetTester tester,
+  ) async {
+    tvControlModeNotifier.value = false;
+    await pumpTvScreen(tester);
+
+    await tester.tap(find.byType(TextField).at(1));
+    await tester.pumpAndSettle();
+    expect(focusedLabel(), 'webdav.username');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+
+    expect(focusedLabel(), 'webdav.username');
+  });
 }

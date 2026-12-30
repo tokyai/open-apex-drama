@@ -97,8 +97,8 @@ bool shouldShowUpdateChannelGuide({
   required String? postponedVersion,
   required String currentVersion,
 }) {
-  // 本次合并只跳过 1.10.3 的通道引导，不代用户选择通道，也不跳过新版检查。
-  if (currentVersion == '1.10.3') return false;
+  // 只跳过 1.12.0 的通道引导，不代用户选择通道，也不跳过新版检查。
+  if (currentVersion == '1.12.0') return false;
   return !channelChosen &&
       currentVersion.isNotEmpty &&
       postponedVersion != currentVersion;

@@ -80,8 +80,18 @@ class _TvTextFieldState extends State<TvTextField>
 
   /// 输入框已聚焦时按遥控器「确定」键再调起：此时焦点没变、Tap 不会
   /// 重发，确定键事件冒泡到外层这里接住。输入法已弹着时放行。
+  ///
+  /// 上 / 下方向键改成移动焦点（issue #173）：不拦的话会被输入框当成
+  /// 光标移动消费掉，焦点走不到相邻控件。方向键不受输入法弹着状态
+  /// 影响——单行框里上下本来就没有光标用途。
   KeyEventResult _handleConfirmKey(FocusNode node, KeyEvent event) {
-    if (!tvControlModeNotifier.value || _imeVisible) {
+    if (!tvControlModeNotifier.value) {
+      return KeyEventResult.ignored;
+    }
+    if (moveFocusOnTvArrowKey(node, event)) {
+      return KeyEventResult.handled;
+    }
+    if (_imeVisible) {
       return KeyEventResult.ignored;
     }
     if (event is! KeyDownEvent) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -9,6 +10,7 @@ import '../models/drama.dart';
 import '../multi_source/source_poster.dart';
 import '../services/cover_cache.dart';
 import '../services/heic_fallback.dart';
+import '../services/heic_thumbnail_cache.dart';
 import 'gradient_artwork.dart';
 
 enum PosterVariant { card, thumb, full }
@@ -101,9 +103,12 @@ class _CoverImage extends StatefulWidget {
 class _CoverImageState extends State<_CoverImage> {
   StreamSubscription<File>? _subscription;
   File? _file;
+  File? _heicSource;
+  Uint8List? _heicBytes;
   ui.Image? _fallbackImage;
   bool _fallbackStarted = false;
   int _generation = 0;
+  int _listenToken = 0;
 
   @override
   void initState() {
@@ -121,16 +126,30 @@ class _CoverImageState extends State<_CoverImage> {
       _subscription?.cancel();
       _resetFallback();
       _file = null;
+      _heicSource = null;
+      _heicBytes = null;
       _listen();
+      return;
+    }
+    // 布局宽度变化（旋转/分屏）时按新的目标宽度重取 HEIC 缩略图；
+    // 旧图先留着，新图到了再替换，失败也保留旧图。
+    if (oldWidget.cacheWidth != widget.cacheWidth &&
+        _heicSource != null &&
+        HeicThumbnailCache.instance.isEnabled) {
+      _resetFallback();
+      _loadHeicThumbnail(_heicSource!, _generation, clearOnFailure: false);
     }
   }
 
   @override
   void dispose() {
     _generation++;
+    _listenToken++;
     _subscription?.cancel();
     _fallbackImage?.dispose();
     _fallbackImage = null;
+    _heicSource = null;
+    _heicBytes = null;
     super.dispose();
   }
 
@@ -144,14 +163,90 @@ class _CoverImageState extends State<_CoverImage> {
   /// 过期时先出旧图、新图到了再替换；订阅出错只停在这里，
   /// 已经显示的封面保持不动。
   void _listen() {
+    final int token = ++_listenToken;
     _subscription = CoverCache.instance.load(widget.drama).listen((File file) {
-      if (mounted) {
-        setState(() {
-          _resetFallback();
-          _file = file;
-        });
+      if (!mounted || token != _listenToken) {
+        return;
       }
+      if (HeicThumbnailCache.instance.isEnabled) {
+        _handleAndroidFile(file);
+        return;
+      }
+      setState(() {
+        _resetFallback();
+        _file = file;
+        _heicSource = null;
+        _heicBytes = null;
+      });
     }, onError: (Object error) {});
+  }
+
+  /// Android：先看文件头，HEIC 交给后台解码成 JPEG 缩略图，绝不把
+  /// HEIC 源文件交给 Image.file（否则会在 UI 线程等 HEVC 头解码）。
+  void _handleAndroidFile(File file) {
+    setState(_resetFallback);
+    _heicSource = null;
+    final int gen = _generation;
+    _resolveAndroidFile(file, gen);
+  }
+
+  Future<void> _resolveAndroidFile(File file, int gen) async {
+    final bool urlHeic = _coverUrlLooksHeic(widget.drama.coverUrl);
+    final bool? probe = urlHeic ? true : await probeHeicFile(file.path);
+    if (!mounted || gen != _generation) {
+      return;
+    }
+    // 无后缀 URL 且文件头读取失败时按 HEIC 处理，避免把未知文件交给
+    // Image.file 在 UI 线程解码。
+    final bool heic = urlHeic || probe != false;
+    if (!heic) {
+      setState(() {
+        _file = file;
+        _heicSource = null;
+        _heicBytes = null;
+      });
+      return;
+    }
+    final bool supported = await HeicThumbnailCache.instance.isSupported();
+    if (!mounted || gen != _generation) {
+      return;
+    }
+    if (!supported) {
+      // API < 28 等不支持后台解码的环境回退原 Image.file 路径。
+      setState(() {
+        _file = file;
+        _heicSource = null;
+        _heicBytes = null;
+      });
+      return;
+    }
+    _heicSource = file;
+    await _loadHeicThumbnail(file, gen);
+  }
+
+  Future<void> _loadHeicThumbnail(
+    File file,
+    int gen, {
+    bool clearOnFailure = true,
+  }) async {
+    final int targetWidth =
+        widget.cacheWidth ?? HeicThumbnailCache.defaultTargetWidth;
+    final Uint8List? bytes = await HeicThumbnailCache.instance.load(
+      file,
+      targetWidth,
+    );
+    if (!mounted || gen != _generation) {
+      return;
+    }
+    setState(() {
+      if (bytes != null) {
+        _file = null;
+        _heicBytes = bytes;
+      } else if (clearOnFailure) {
+        _file = null;
+        _heicBytes = null;
+      }
+    });
   }
 
   /// 原解码失败后的一次性回退：仅 Windows / Linux 且文件确为 HEIC 时才调
@@ -223,6 +318,17 @@ class _CoverImageState extends State<_CoverImage> {
         alignment: Alignment.topCenter,
       );
     }
+    final Uint8List? heicBytes = _heicBytes;
+    if (heicBytes != null) {
+      return Image.memory(
+        heicBytes,
+        fit: BoxFit.cover,
+        alignment: Alignment.topCenter,
+        gaplessPlayback: true,
+        // 缩略图解码失败（文件损坏等）静默回落渐变占位。
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      );
+    }
     final File? file = _file;
     if (file == null) {
       return const SizedBox.shrink();
@@ -248,6 +354,13 @@ class _CoverImageState extends State<_CoverImage> {
           },
     );
   }
+}
+
+/// 上游封面地址以 `.heic` / `.heif` 结尾时直接按 HEIC 处理，避免文件头
+/// 读取异常时把 HEIC 源文件交给 Image.file。
+bool _coverUrlLooksHeic(String url) {
+  final String path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
+  return path.endsWith('.heic') || path.endsWith('.heif');
 }
 
 class _PlayGlyph extends StatelessWidget {

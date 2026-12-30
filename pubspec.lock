@@ -393,8 +393,8 @@ packages:
     dependency: "direct main"
     description:
       path: media_kit
-      ref: dca78605bdc18e45e3d274e4644084b33b994016
-      resolved-ref: dca78605bdc18e45e3d274e4644084b33b994016
+      ref: d2dfd336304740119bdd09f271f28ef3bbdcf6bc
+      resolved-ref: d2dfd336304740119bdd09f271f28ef3bbdcf6bc
       url: "https://github.com/Sxuan-Coder/media-kit.git"
     source: git
     version: "1.2.6"
@@ -434,8 +434,8 @@ packages:
     dependency: "direct main"
     description:
       path: "libs/windows/media_kit_libs_windows_video"
-      ref: dca78605bdc18e45e3d274e4644084b33b994016
-      resolved-ref: dca78605bdc18e45e3d274e4644084b33b994016
+      ref: d2dfd336304740119bdd09f271f28ef3bbdcf6bc
+      resolved-ref: d2dfd336304740119bdd09f271f28ef3bbdcf6bc
       url: "https://github.com/Sxuan-Coder/media-kit.git"
     source: git
     version: "1.0.12"
@@ -443,8 +443,8 @@ packages:
     dependency: "direct main"
     description:
       path: media_kit_video
-      ref: dca78605bdc18e45e3d274e4644084b33b994016
-      resolved-ref: dca78605bdc18e45e3d274e4644084b33b994016
+      ref: d2dfd336304740119bdd09f271f28ef3bbdcf6bc
+      resolved-ref: d2dfd336304740119bdd09f271f28ef3bbdcf6bc
       url: "https://github.com/Sxuan-Coder/media-kit.git"
     source: git
     version: "2.0.1"

@@ -4,7 +4,7 @@ publish_to: 'none'
 
 # 版本号规则：buildNumber = major*100 + minor*10 + patch（1.4.0 -> 140）
 # 与已发布 Release 的版本保持连续；发版用 tool/bump_version.ps1 自增。
-version: 1.11.0+210
+version: 1.12.0+220
 
 environment:
   sdk: ^3.13.7
@@ -63,23 +63,25 @@ dev_dependencies:
 # - macOS/iOS 的 Package.swift 已删（fb84e957），留着它们会让 Flutter 3.47
 #   改走 SPM，兄弟目录探测失败后编进空 stub，Darwin 端整个视频黑屏；
 # - Windows 新增 D3D11 硬件纹理渲染（libmpv 0.42），初始化失败回落 S/W。
+# - Android mediacodec_embed 起播修复（cherry-pick media-kit/media-kit#1503，
+#   d2dfd336）：创建时即建 surface 并跳过首次 re-seek，修复 #178 片头二次出声。
 # ref 锁 fork 的 commit SHA；改动后务必核对各平台产物
 # （见 tool/verify_darwin_video_plugin.py）。
 dependency_overrides:
   media_kit:
     git:
       url: https://github.com/Sxuan-Coder/media-kit.git
-      ref: "dca78605bdc18e45e3d274e4644084b33b994016"
+      ref: "d2dfd336304740119bdd09f271f28ef3bbdcf6bc"
       path: media_kit
   media_kit_video:
     git:
       url: https://github.com/Sxuan-Coder/media-kit.git
-      ref: "dca78605bdc18e45e3d274e4644084b33b994016"
+      ref: "d2dfd336304740119bdd09f271f28ef3bbdcf6bc"
       path: media_kit_video
   media_kit_libs_windows_video:
     git:
       url: https://github.com/Sxuan-Coder/media-kit.git
-      ref: "dca78605bdc18e45e3d274e4644084b33b994016"
+      ref: "d2dfd336304740119bdd09f271f28ef3bbdcf6bc"
       path: libs/windows/media_kit_libs_windows_video
 
 # For information on the generic Dart part of this file, see the

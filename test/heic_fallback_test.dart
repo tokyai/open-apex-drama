@@ -77,6 +77,16 @@ void main() {
       expect(looksLikeHeic(_ftypBox(major: 'heix')), isTrue);
     });
 
+    test('kHeicBrands 中所有品牌都被识别', () {
+      for (final String brand in kHeicBrands) {
+        expect(
+          looksLikeHeic(_ftypBox(major: brand)),
+          isTrue,
+          reason: 'brand=$brand',
+        );
+      }
+    });
+
     test('主要品牌是通用值、兼容品牌含 heic 也命中', () {
       expect(
         looksLikeHeic(_ftypBox(major: 'mp42', compat: ['isom', 'heic'])),
