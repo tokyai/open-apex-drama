@@ -197,6 +197,58 @@ void main() {
     await settle(tester);
   });
 
+  List<double> volumeWritesSince(FakePlatformPlayer player, int fromIndex) =>
+      player.calls
+          .skip(fromIndex)
+          .where((String c) => c.startsWith('volume:'))
+          .map((String c) => double.parse(c.substring('volume:'.length)))
+          .toList();
+
+  testWidgets('顶部保护区内起笔竖滑：左右两侧都不调亮度/音量、不切集', (
+    WidgetTester tester,
+  ) async {
+    await pumpPlayer(tester);
+
+    final int callsBefore = created.single.calls.length;
+    await verticalDrag(tester, const Offset(200, 8), 240);
+    await tester.pump(const Duration(milliseconds: 100));
+    await verticalDrag(tester, const Offset(600, 16), 220);
+    await settle(tester);
+
+    // 模拟快速下拉通知栏：从顶边 20dp 处高速猛拉，即使越过 slop 后
+    // 起点回调位置已超 32dp，也应按 PointerDown 位置拦截。
+    final TestGesture fling = await tester.startGesture(const Offset(600, 20));
+    for (int i = 0; i < 6; i++) {
+      await fling.moveBy(const Offset(0, 35));
+      await tester.pump(const Duration(milliseconds: 12));
+    }
+    await fling.up();
+    await settle(tester);
+
+    expect(brightnessSets, isEmpty, reason: '顶部起笔下拉不应改亮度');
+    expect(volumeWritesSince(created.single, callsBefore), isEmpty,
+        reason: '顶部起笔下拉不应改音量');
+    expect(openCount(), 1, reason: '顶部起笔下拉不应切集');
+    expect(find.text('亮度'), findsNothing);
+  });
+
+  testWidgets('顶部保护区外起笔竖滑：调音量手感与数值不受影响', (
+    WidgetTester tester,
+  ) async {
+    await pumpPlayer(tester);
+
+    await verticalDrag(tester, const Offset(600, 40), 200);
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final List<double> volumes = created.single.calls
+        .where((String c) => c.startsWith('volume:'))
+        .map((String c) => double.parse(c.substring('volume:'.length)))
+        .toList();
+    expect(volumes.last, closeTo(60, 5));
+    await settle(tester);
+    expect(openCount(), 1);
+  });
+
   group('竖滑换算纯函数', () {
     test('左半屏归亮度、右半屏归音量，正中归音量侧', () {
       expect(adjustZoneIsBrightness(0, 800), isTrue);
@@ -213,6 +265,13 @@ void main() {
       expect(adjustValue(start: 0.9, dy: -400, extent: 400), 1.0);
       expect(adjustValue(start: 0.1, dy: 400, extent: 400), 0.0);
       expect(adjustValue(start: 0.3, dy: -100, extent: 0), 0.3);
+    });
+
+    test('顶部保护区只含顶边起笔，边界之外放行', () {
+      expect(topEdgeGestureGuarded(0), isTrue);
+      expect(topEdgeGestureGuarded(kTopEdgeGestureGuardExtent), isTrue);
+      expect(topEdgeGestureGuarded(kTopEdgeGestureGuardExtent + 0.1), isFalse);
+      expect(topEdgeGestureGuarded(-1), isFalse);
     });
   });
 }

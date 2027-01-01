@@ -42,6 +42,9 @@ class Win32Window {
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
 
+  // 启动时恢复上次的最大化状态。
+  void SetStartMaximized(bool maximized);
+
   // Release OS resources associated with window.
   void Destroy();
 
@@ -105,6 +108,9 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+
+  // 首次显示窗口时是否最大化。
+  bool start_maximized_ = false;
 
   // Minimum window size in logical pixels; (0, 0) means unrestricted.
   Size minimum_size_ = Size(0, 0);

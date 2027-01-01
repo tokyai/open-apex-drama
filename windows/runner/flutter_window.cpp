@@ -14,6 +14,7 @@
 
 #include "caption_pin.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "window_placement.h"
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
@@ -99,6 +100,7 @@ SIZE FitToBounds(SIZE size, LONG max_w, LONG max_h) {
   return {std::max<LONG>(1, static_cast<LONG>(std::lround(size.cx * scale))),
           std::max<LONG>(1, static_cast<LONG>(std::lround(size.cy * scale)))};
 }
+
 }  // namespace
 
 // Host the existing Flutter view in a second HWND. Windows retains both the
@@ -474,6 +476,11 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
+  // 先记录普通窗口区域，保证以最大化状态关闭时仍能保存可恢复的窗口尺寸。
+  if (GetWindowRect(GetHandle(), &normal_bounds_)) {
+    has_normal_bounds_ = true;
+  }
+
   RECT frame = GetClientArea();
 
   // The size here must match the window dimensions to avoid unnecessary surface
@@ -661,6 +668,37 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_SIZE:
+      if (wparam == SIZE_MAXIMIZED) {
+        last_maximized_ = true;
+      } else if (wparam == SIZE_RESTORED &&
+                 window_placement::CanTrackNormalBounds(hwnd)) {
+        last_maximized_ = false;
+        RECT rect{};
+        if (GetWindowRect(hwnd, &rect)) {
+          normal_bounds_ = rect;
+          has_normal_bounds_ = true;
+        }
+      }
+      break;
+    case WM_MOVE:
+      if (window_placement::CanTrackNormalBounds(hwnd)) {
+        RECT rect{};
+        if (GetWindowRect(hwnd, &rect)) {
+          normal_bounds_ = rect;
+          has_normal_bounds_ = true;
+        }
+      }
+      break;
+    case WM_EXITSIZEMOVE:
+    case WM_CLOSE:
+      SaveWindowPlacement(hwnd);
+      break;
+    case WM_ENDSESSION:
+      if (wparam != 0) {
+        SaveWindowPlacement(hwnd);
+      }
+      break;
     case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
     case WM_DWMCOLORIZATIONCOLORCHANGED:
@@ -676,4 +714,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     UpdateCaptionPin(caption_pin_);
   }
   return result;
+}
+
+void FlutterWindow::SaveWindowPlacement(HWND hwnd) {
+  if (window_placement::CanTrackNormalBounds(hwnd)) {
+    RECT rect{};
+    if (GetWindowRect(hwnd, &rect)) {
+      normal_bounds_ = rect;
+      has_normal_bounds_ = true;
+    }
+  }
+  if (has_normal_bounds_) {
+    window_placement::SavePlacement(normal_bounds_, last_maximized_);
+  }
 }

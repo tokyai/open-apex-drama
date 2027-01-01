@@ -26,6 +26,9 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  // 保存主窗口的普通位置和最大化状态。
+  void SaveWindowPlacement(HWND hwnd);
+
   HWND caption_pin_ = nullptr;
   std::unique_ptr<MiniPlayerWindow> mini_player_;
   std::unique_ptr<flutter::MethodChannel<>> mini_channel_;
@@ -34,6 +37,11 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<>> boss_channel_;
   bool boss_registered_ = false;
   static constexpr int kBossHotKeyId = 0xB055;
+
+  // 主窗口位置状态，由 window_placement 保存。
+  RECT normal_bounds_{};
+  bool has_normal_bounds_ = false;
+  bool last_maximized_ = false;
 
   // The project to run.
   flutter::DartProject project_;
