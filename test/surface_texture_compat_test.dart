@@ -86,9 +86,14 @@ void main() {
       ),
       matching: find.byType(Switch),
     );
+    // 播放习惯选项增多后，开关可能已构建但仍在首屏下方。
+    await tester.ensureVisible(tileSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(tileSwitch).value, isFalse);
     await tester.tap(tileSwitch);
     await tester.pumpAndSettle();
 
+    expect(tester.widget<Switch>(tileSwitch).value, isTrue);
     expect(surfaceTextureCompatNotifier.value, isTrue);
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('playback.surfaceTextureCompat.v1'), isTrue);

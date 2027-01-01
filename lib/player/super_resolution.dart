@@ -765,6 +765,8 @@ class SuperResolutionRuntime {
   Map<String, String> _extraOptions = const <String, String>{};
   _PendingBackgroundCompile? _pendingBackgroundCompile;
   _GlslMarkerContext? _appliedGlslMarkerContext;
+  final Set<PreloadSuperResolutionState> _preloadStates =
+      <PreloadSuperResolutionState>{};
 
   bool _shouldBackgroundCompile(SuperResolutionMode mode) =>
       _backgroundCompileModes.contains(mode);
@@ -936,9 +938,392 @@ class SuperResolutionRuntime {
     );
   }
 
+  /// 在预加载播放器上提前挂载当前超分配置（硬件 VPP、快着色器或热缓存 GLSL）。
+  ///
+  /// 与主播放器状态机完全隔离：不修改 `_generation` / `_appliedMode`，不触发
+  /// 后台编译（冷缓存直接返回 null，留给提升后走非阻塞后台编译），同时在预挂载、
+  /// 主动静音预热及驻留期间监听 `player.stream.log`，捕获着色器编译失败或
+  /// `d3d11vpp` 失效时立即清理并移除损坏热缓存标记，不打断预加载与主播放。
+  Future<PreloadSuperResolutionState?> prewarmPreloadPlayer({
+    required Player player,
+    required VideoController? videoController,
+    required SuperResolutionMode mode,
+    required SuperResolutionTier tier,
+  }) async {
+    if (_disposed || !_supported || mode == SuperResolutionMode.off) {
+      return null;
+    }
+    if (!superResolutionModeSupportedForPlatform(defaultTargetPlatform, mode)) {
+      return null;
+    }
+    final SuperResolutionMpvBridge? bridge = _bridgeFactory(player);
+    if (bridge == null) return null;
+    bool prewarmFailed = false;
+    PreloadSuperResolutionState? attachedState;
+    StreamSubscription<PlayerLog>? logSub;
+    _GlslMarkerContext? markerContext;
+
+    _GlslMarkerContext? failureMarkerContext() =>
+        (!_disposed || prewarmFailed) ? markerContext : null;
+
+    void startPreloadLogWatch() {
+      logSub = player.stream.log.listen((PlayerLog event) {
+        if (_disposed || !_isFatalLogForMode(mode, event)) {
+          return;
+        }
+        prewarmFailed = true;
+        final StreamSubscription<PlayerLog>? sub = logSub;
+        logSub = null;
+        if (sub != null) {
+          unawaited(sub.cancel());
+        }
+        final PreloadSuperResolutionState? current = attachedState;
+        if (current != null && !current._failed) {
+          current._failed = true;
+          current._logSub = null;
+          _preloadStates.remove(current);
+          current._cleanupInFlight = _cleanupFailedPreloadState(
+            bridge: bridge,
+            controller: videoController,
+            markerContext: current._markerContext,
+          );
+        }
+      }, onError: (_) {});
+    }
+
+    try {
+      await bridge.waitReady();
+      if (_disposed) return null;
+      if (mode.isHardware) {
+        await _cleanPreloadMpv(bridge, videoController);
+        if (_disposed) return null;
+        final String? filter = buildD3d11VppFilter(mode, tier);
+        if (filter == null) return null;
+        startPreloadLogWatch();
+        await bridge.command(<String>[
+          'no-osd',
+          'vf',
+          'append',
+          '@$_filterLabel:$filter',
+        ]);
+        if (_disposed || prewarmFailed) {
+          await _cleanPreloadMpv(bridge, videoController);
+          return null;
+        }
+        final String vf = await bridge.getProperty('vf');
+        if (_disposed || prewarmFailed || !vf.contains('d3d11vpp')) {
+          await _removeVppFilter(bridge);
+          return null;
+        }
+        final PreloadSuperResolutionState state = PreloadSuperResolutionState._(
+          null,
+          mode: mode,
+          tier: tier,
+        );
+        state._logSub = logSub;
+        attachedState = state;
+        _preloadStates.add(state);
+        return state;
+      }
+
+      final List<String> names = shaderAssetNamesFor(mode, tier);
+      final String directory = await _shaderPreparer(names);
+      if (_disposed || directory.trim().isEmpty || names.isEmpty) {
+        return null;
+      }
+      final String cacheDir = await _resolveShaderCacheDir(mode, tier);
+      if (_disposed) return null;
+      final ({bool known, ({int width, int height})? size}) resolvedSize =
+          await _resolveGlslTextureSize(player, bridge);
+      if (_disposed || !resolvedSize.known) return null;
+      final ({int width, int height})? targetSize = resolvedSize.size;
+
+      if (_shouldBackgroundCompile(mode)) {
+        if (targetSize == null || cacheDir.isEmpty) {
+          return null;
+        }
+        final bool warm = await _shaderCacheWarmChecker(
+          cacheDir,
+          mode,
+          tier,
+          names,
+          directory,
+          width: targetSize.width,
+          height: targetSize.height,
+          hwdec: _hwdecOption,
+        );
+        if (_disposed || !warm) {
+          // 冷缓存不阻塞预加载，提升后再走正常的后台编译流程。
+          return null;
+        }
+      }
+
+      markerContext = cacheDir.isNotEmpty && targetSize != null
+          ? _GlslMarkerContext(
+              cacheDir: cacheDir,
+              mode: mode,
+              tier: tier,
+              names: List<String>.unmodifiable(names),
+              directory: directory,
+              width: targetSize.width,
+              height: targetSize.height,
+              hwdec: _hwdecOption,
+            )
+          : null;
+
+      await _removeVppFilter(bridge);
+      if (_disposed) return null;
+      await _ensureShaderCache(bridge, cacheDir);
+      if (_disposed) return null;
+      startPreloadLogWatch();
+      await bridge.command(<String>[
+        'no-osd',
+        'change-list',
+        'glsl-shaders',
+        'set',
+        buildWindowsShaderList(directory, names),
+      ]);
+      if (_disposed || prewarmFailed) {
+        await _cleanupFailedPreloadState(
+          bridge: bridge,
+          controller: videoController,
+          markerContext: failureMarkerContext(),
+        );
+        return null;
+      }
+      final String loaded = await bridge.getProperty('glsl-shaders');
+      if (_disposed || prewarmFailed || !names.every(loaded.contains)) {
+        await _cleanupFailedPreloadState(
+          bridge: bridge,
+          controller: videoController,
+          markerContext: failureMarkerContext(),
+        );
+        return null;
+      }
+      await _textureSizeSetter(
+        videoController,
+        targetSize?.width,
+        targetSize?.height,
+      );
+      if (_disposed || prewarmFailed) {
+        await _cleanupFailedPreloadState(
+          bridge: bridge,
+          controller: videoController,
+          markerContext: failureMarkerContext(),
+        );
+        return null;
+      }
+      final PreloadSuperResolutionState state = PreloadSuperResolutionState._(
+        markerContext,
+        mode: mode,
+        tier: tier,
+        textureSize: targetSize,
+      );
+      state._logSub = logSub;
+      attachedState = state;
+      _preloadStates.add(state);
+      return state;
+    } catch (_) {
+      try {
+        await _cleanupFailedPreloadState(
+          bridge: bridge,
+          controller: videoController,
+          markerContext: failureMarkerContext(),
+        );
+      } catch (_) {}
+      return null;
+    } finally {
+      if (attachedState == null) {
+        final StreamSubscription<PlayerLog>? sub = logSub;
+        logSub = null;
+        if (sub != null) {
+          unawaited(sub.cancel());
+        }
+      }
+    }
+  }
+
+  /// 主动静音预热后复查预挂载超分是否仍然健康：若期间捕获了着色器编译失败或
+  /// 硬件 VPP 滤镜已被 mpv 禁用，立即等待清理完成、移除损坏缓存标记并返回 false，
+  /// 让提升后走常规下发与回退流程。
+  Future<bool> verifyPreloadSuperResolution({
+    required Player player,
+    required VideoController? videoController,
+    required PreloadSuperResolutionState state,
+  }) async {
+    if (_disposed) {
+      releasePreloadState(state);
+      return false;
+    }
+    if (state._failed) {
+      try {
+        await state._cleanupInFlight;
+      } catch (_) {}
+      releasePreloadState(state);
+      return false;
+    }
+    if (state.mode.isHardware) {
+      final SuperResolutionMpvBridge? bridge = _bridgeFactory(player);
+      if (bridge == null) {
+        releasePreloadState(state);
+        return false;
+      }
+      Future<void> drainOrClean() async {
+        final Future<void>? inFlight = state._cleanupInFlight;
+        state._failed = true;
+        releasePreloadState(state);
+        if (inFlight != null) {
+          try {
+            await inFlight;
+          } catch (_) {}
+          return;
+        }
+        try {
+          await _cleanPreloadMpv(bridge, videoController);
+        } catch (_) {}
+      }
+
+      try {
+        final String vf = await bridge.getProperty('vf');
+        if (_disposed || state._failed || !vf.contains('d3d11vpp')) {
+          await drainOrClean();
+          return false;
+        }
+      } catch (_) {
+        await drainOrClean();
+        return false;
+      }
+    }
+    if (state._failed) {
+      try {
+        await state._cleanupInFlight;
+      } catch (_) {}
+      releasePreloadState(state);
+      return false;
+    }
+    return true;
+  }
+
+  /// 释放预加载超分状态持有的临时日志订阅（丢弃预加载或提升接管时调用）。
+  void releasePreloadState(PreloadSuperResolutionState? state) {
+    if (state == null) return;
+    _preloadStates.remove(state);
+    state._detachLog();
+  }
+
+  /// 主动取消预加载槽上已挂载的超分（如用户关闭超分或主播放器运行期回退），
+  /// 立即标记状态失效、解除日志监听并在后台清理残留滤镜/着色器与纹理尺寸
+  /// （保留健康的热缓存标记）；清理 Future 挂在 [state] 上，供后续提升
+  /// （`attachPlayer`）或回收（`waitPreloadCleanup`）在操作同一播放器前排空。
+  Future<void> cancelPreloadSuperResolution({
+    required Player player,
+    required VideoController? videoController,
+    required PreloadSuperResolutionState state,
+  }) {
+    releasePreloadState(state);
+    if (state._failed) {
+      return waitPreloadCleanup(state);
+    }
+    state._failed = true;
+    final Future<void> cleanup = clearPreloadPlayer(
+      player: player,
+      videoController: videoController,
+    );
+    state._cleanupInFlight = cleanup;
+    return cleanup;
+  }
+
+  /// 等待预加载超分失败或被取消后仍在途的异步清理完成（供 Ping-Pong 回收槽
+  /// 在开放复用前排空旧清理，避免与新集预挂载并发竞态）。
+  Future<void> waitPreloadCleanup(PreloadSuperResolutionState? state) async {
+    final Future<void>? cleanup = state?._cleanupInFlight;
+    if (cleanup == null) return;
+    try {
+      await cleanup;
+    } catch (_) {}
+  }
+
+  /// 等待当前主串行队列中已排队的超分任务（如旧主播放器的 `_scheduleFallback`
+  /// 或 `_cleanMpv`）落完，供 Ping-Pong 复用池在把旧主播放器开放复用前排空，
+  /// 避免迟到的旧清理与下一集 `prewarmPreloadPlayer` 并发竞态。
+  Future<void> waitPendingTasks() {
+    final Future<void> snapshot = _queue;
+    return snapshot.catchError((Object _) {});
+  }
+
+  Future<void> _cleanupFailedPreloadState({
+    required SuperResolutionMpvBridge bridge,
+    required VideoController? controller,
+    required _GlslMarkerContext? markerContext,
+  }) async {
+    if (markerContext != null) {
+      await _removeWarmMarker(
+        cacheDir: markerContext.cacheDir,
+        mode: markerContext.mode,
+        tier: markerContext.tier,
+        names: markerContext.names,
+        directory: markerContext.directory,
+        width: markerContext.width,
+        height: markerContext.height,
+        hwdec: markerContext.hwdec,
+      );
+    }
+    try {
+      await _cleanPreloadMpv(bridge, controller);
+    } catch (_) {}
+  }
+
+  /// 清理复用预加载槽位上残留的旧超分滤镜、着色器与纹理尺寸覆盖，
+  /// 不触碰主播放器状态机（供 Ping-Pong 复用池在关闭超分或切模式前调用）。
+  Future<void> clearPreloadPlayer({
+    required Player player,
+    required VideoController? videoController,
+  }) async {
+    if (_disposed || !_supported) return;
+    final SuperResolutionMpvBridge? bridge = _bridgeFactory(player);
+    if (bridge == null) return;
+    try {
+      await bridge.waitReady();
+      if (_disposed) return;
+      await _cleanPreloadMpv(bridge, videoController);
+    } catch (_) {}
+  }
+
+  Future<void> _cleanPreloadMpv(
+    SuperResolutionMpvBridge bridge,
+    VideoController? controller,
+  ) async {
+    await _removeVppFilter(bridge);
+    try {
+      await bridge.command(const <String>[
+        'no-osd',
+        'change-list',
+        'glsl-shaders',
+        'clr',
+        '',
+      ]);
+    } catch (_) {}
+    try {
+      await _textureSizeSetter(controller, null, null);
+    } catch (_) {}
+  }
+
+  /// 指定播放器当前是否已挂载超分、存在纹理尺寸覆盖或仍有在途超分配置
+  ///（供 Ping-Pong 复用槽判断回收后是否必须在下次复用前清理残留效果）。
+  bool mayHaveEffectsOn(Player player) =>
+      _supported &&
+      identical(_player, player) &&
+      (_appliedMode != SuperResolutionMode.off ||
+          _requestedMode != SuperResolutionMode.off ||
+          _textureOverridden);
+
   /// 绑定当前主播放器。首次挂载发生在 `player.open` 之前，GLSL 需等首个有效
   /// `videoParams` 到达后再下发，否则算不出 2× FBO 尺寸，放大 pass 的 `WHEN`
   /// 条件不会触发；已有尺寸或硬件 VPP 模式立即下发。
+  ///
+  /// 若该播放器已在预加载阶段通过 [prewarmPreloadPlayer] 提前应用了相同的
+  /// [mode] 与 [tier]，传入 [preapplied] 即可直接接管运行时监听并跳过重复
+  /// 下发着色器与 `setSize`，消除换集瞬间的 D3D11 纹理重建。
   void attachPlayer(
     Player player,
     VideoController? videoController, {
@@ -946,8 +1331,14 @@ class SuperResolutionRuntime {
     required SuperResolutionTier tier,
     bool? expectPlaying,
     bool allowAutoPause = true,
+    PreloadSuperResolutionState? preapplied,
   }) {
     if (_disposed || !_supported) return;
+    releasePreloadState(preapplied);
+    final Future<void>? failedCleanup =
+        preapplied != null && preapplied.failed ? preapplied._cleanupInFlight : null;
+    final PreloadSuperResolutionState? effectivePreapplied =
+        preapplied != null && !preapplied.failed ? preapplied : null;
     _generation++;
     _invalidateBackgroundCompile();
     _releaseBackgroundCompilePause();
@@ -960,17 +1351,28 @@ class SuperResolutionRuntime {
     _logSub = null;
     _videoParamsSub = null;
     _pendingApplySub = null;
-    _lastTextureSize = null;
+    _lastTextureSize = effectivePreapplied?.textureSize;
     _player = player;
     _videoController = videoController;
     _requestedMode = mode;
     _requestedTier = tier;
-    _appliedMode = SuperResolutionMode.off;
-    _appliedTier = tier;
-    _textureOverridden = false;
-    _appliedGlslMarkerContext = null;
+    _appliedMode = effectivePreapplied?.mode ?? SuperResolutionMode.off;
+    _appliedTier = effectivePreapplied?.tier ?? tier;
+    _textureOverridden = effectivePreapplied?.textureSize != null;
+    _appliedGlslMarkerContext = effectivePreapplied?._markerContext;
     final bool expect = expectPlaying ?? player.state.playing;
     if (_bridgeFactory(player) == null) return;
+
+    if (failedCleanup != null) {
+      unawaited(
+        _enqueueTask(() async {
+          try {
+            await failedCleanup;
+          } catch (_) {}
+          return true;
+        }),
+      );
+    }
 
     _logSub = player.stream.log.listen(
       (PlayerLog event) => _onLog(player, event),
@@ -980,10 +1382,33 @@ class SuperResolutionRuntime {
       if (_disposed || !identical(_player, player) || !_appliedMode.isGlsl) {
         return;
       }
-      _syncTextureSize(p.dw, p.dh, p.rotate ?? 0);
+      _syncTextureSize(player, p.dw, p.dh, p.rotate ?? 0);
     });
 
-    if (mode == SuperResolutionMode.off) return;
+    if (effectivePreapplied != null &&
+        mode != SuperResolutionMode.off &&
+        effectivePreapplied.matches(mode, tier)) {
+      _appliedMode = mode;
+      _appliedTier = tier;
+      _appliedGlslMarkerContext = effectivePreapplied._markerContext;
+      return;
+    }
+
+    if (mode == SuperResolutionMode.off) {
+      if (effectivePreapplied != null) {
+        unawaited(
+          apply(
+            player: player,
+            videoController: videoController,
+            mode: SuperResolutionMode.off,
+            tier: tier,
+            expectPlaying: expect,
+            allowAutoPause: false,
+          ),
+        );
+      }
+      return;
+    }
     final bool hasSizeNow =
         (player.state.videoParams.dw ?? 0) > 0 &&
         (player.state.videoParams.dh ?? 0) > 0;
@@ -1037,6 +1462,7 @@ class SuperResolutionRuntime {
     }
     final SuperResolutionTier tier = _requestedTier;
     final bool expect = expectPlaying ?? player.state.playing;
+    final VideoController? controller = _videoController;
     final int gen = ++_generation;
     unawaited(_pendingApplySub?.cancel());
     _pendingApplySub = null;
@@ -1049,7 +1475,12 @@ class SuperResolutionRuntime {
     _appliedGlslMarkerContext = null;
     await _enqueueTask(() async {
       if (_disposed) return false;
-      await _cleanMpv(bridge, _videoController);
+      await _cleanMpv(
+        bridge,
+        controller,
+        expectedGen: gen,
+        ownerPlayer: player,
+      );
       return true;
     });
     if (_disposed || !identical(_player, player) || gen != _generation) return;
@@ -1118,7 +1549,12 @@ class SuperResolutionRuntime {
           gen == _generation &&
           mode != SuperResolutionMode.off) {
         // 已处于串行队列内，直接清理，避免再次入队造成自等死锁。
-        await _cleanMpv(bridge, targetController);
+        await _cleanMpv(
+          bridge,
+          targetController,
+          expectedGen: gen,
+          ownerPlayer: player,
+        );
         if (_disposed || gen != _generation) return false;
         _appliedMode = SuperResolutionMode.off;
         _appliedTier = tier;
@@ -1134,37 +1570,69 @@ class SuperResolutionRuntime {
     });
   }
 
-  Future<void> _syncTextureSize(int? dw, int? dh, int rotate) async {
+  Future<void> _syncTextureSize(
+    Player owner,
+    int? dw,
+    int? dh,
+    int rotate,
+  ) async {
+    final int gen = _generation;
+    final VideoController? controller = _videoController;
     final ({int width, int height})? size = superResolutionTextureSize(
       dw,
       dh,
       rotate: rotate,
     );
     await _enqueueTask(() async {
-      if (_disposed || !_appliedMode.isGlsl) return false;
+      if (_disposed ||
+          gen != _generation ||
+          !identical(_player, owner) ||
+          !_appliedMode.isGlsl) {
+        return false;
+      }
       if (size == null) {
         if (!_textureOverridden && _lastTextureSize == null) return false;
-        await _applyTextureSize(_videoController, null);
+        await _applyTextureSize(
+          controller,
+          null,
+          expectedGen: gen,
+          ownerPlayer: owner,
+        );
         return true;
       }
       if (size == _lastTextureSize) return false;
-      await _applyTextureSize(_videoController, size);
+      await _applyTextureSize(
+        controller,
+        size,
+        expectedGen: gen,
+        ownerPlayer: owner,
+      );
       return true;
     });
   }
 
   Future<void> _applyTextureSize(
     VideoController? controller,
-    ({int width, int height})? size,
-  ) async {
+    ({int width, int height})? size, {
+    int? expectedGen,
+    Player? ownerPlayer,
+  }) async {
+    bool ownsState() =>
+        !_disposed &&
+        (expectedGen == null || expectedGen == _generation) &&
+        (ownerPlayer == null || identical(_player, ownerPlayer));
     if (size != null) {
       await _textureSizeSetter(controller, size.width, size.height);
-      _textureOverridden = true;
-      _lastTextureSize = size;
+      if (ownsState()) {
+        _textureOverridden = true;
+        _lastTextureSize = size;
+      }
     } else if (_textureOverridden || _lastTextureSize != null) {
       await _textureSizeSetter(controller, null, null);
-      _textureOverridden = false;
-      _lastTextureSize = null;
+      if (ownsState()) {
+        _textureOverridden = false;
+        _lastTextureSize = null;
+      }
     }
   }
 
@@ -1202,7 +1670,12 @@ class SuperResolutionRuntime {
     if (_disposed || gen != _generation || !_supported) return false;
 
     if (mode == SuperResolutionMode.off || mode.isHardware) {
-      await _cleanMpv(bridge, controller);
+      await _cleanMpv(
+        bridge,
+        controller,
+        expectedGen: gen,
+        ownerPlayer: player,
+      );
       if (_disposed || gen != _generation) return false;
       if (mode == SuperResolutionMode.off) {
         _appliedMode = SuperResolutionMode.off;
@@ -1299,6 +1772,7 @@ class SuperResolutionRuntime {
     if (_disposed || gen != _generation) return false;
     try {
       final bool applied = await _applyGlslPipeline(
+        player: player,
         bridge: bridge,
         controller: controller,
         mode: mode,
@@ -1339,6 +1813,7 @@ class SuperResolutionRuntime {
   }
 
   Future<bool> _applyGlslPipeline({
+    required Player player,
     required SuperResolutionMpvBridge bridge,
     required VideoController? controller,
     required SuperResolutionMode mode,
@@ -1382,7 +1857,12 @@ class SuperResolutionRuntime {
     }
     final ({int width, int height})? size = await resolveSize();
     if (_disposed || gen != _generation) return false;
-    await _applyTextureSize(controller, size);
+    await _applyTextureSize(
+      controller,
+      size,
+      expectedGen: gen,
+      ownerPlayer: player,
+    );
     if (_disposed || gen != _generation) return false;
     await _resumeBackgroundCompilePause();
     return true;
@@ -1538,6 +2018,7 @@ class SuperResolutionRuntime {
       await _resumeBackgroundCompilePause();
       return;
     }
+    final VideoController? controller = _videoController;
     if (_disposed || gen != _generation) return;
     final bool ok = await _enqueueTask(() async {
       if (_disposed || gen != _generation) return false;
@@ -1549,8 +2030,9 @@ class SuperResolutionRuntime {
       if (_disposed || gen != _generation) return false;
       try {
         final bool applied = await _applyGlslPipeline(
+          player: player,
           bridge: bridge,
-          controller: _videoController,
+          controller: controller,
           mode: mode,
           tier: tier,
           names: names,
@@ -1616,7 +2098,12 @@ class SuperResolutionRuntime {
           width: targetSize.width,
           height: targetSize.height,
         );
-        await _cleanMpv(bridge, _videoController);
+        await _cleanMpv(
+          bridge,
+          controller,
+          expectedGen: gen,
+          ownerPlayer: player,
+        );
         if (_disposed || gen != _generation) return false;
         _appliedMode = SuperResolutionMode.off;
         _appliedTier = tier;
@@ -1848,8 +2335,14 @@ class SuperResolutionRuntime {
 
   Future<void> _cleanMpv(
     SuperResolutionMpvBridge bridge,
-    VideoController? controller,
-  ) async {
+    VideoController? controller, {
+    int? expectedGen,
+    Player? ownerPlayer,
+  }) async {
+    bool ownsState() =>
+        !_disposed &&
+        (expectedGen == null || expectedGen == _generation) &&
+        (ownerPlayer == null || identical(_player, ownerPlayer));
     await _removeVppFilter(bridge);
     try {
       await bridge.command(const <String>[
@@ -1860,28 +2353,42 @@ class SuperResolutionRuntime {
         '',
       ]);
     } catch (_) {}
+    if (!ownsState()) {
+      // 所属任务已过期（如热接管已切到新主播放器），仅尽力还原旧 controller 纹理，
+      // 绝不覆写新主播放器的 `_textureOverridden` / `_lastTextureSize` / marker。
+      try {
+        await _textureSizeSetter(controller, null, null);
+      } catch (_) {}
+      return;
+    }
     if (_textureOverridden || _lastTextureSize != null) {
       try {
-        await _applyTextureSize(controller, null);
+        await _applyTextureSize(
+          controller,
+          null,
+          expectedGen: expectedGen,
+          ownerPlayer: ownerPlayer,
+        );
       } catch (_) {
-        _textureOverridden = false;
-        _lastTextureSize = null;
+        if (ownsState()) {
+          _textureOverridden = false;
+          _lastTextureSize = null;
+        }
       }
     }
-    _appliedGlslMarkerContext = null;
+    if (ownsState()) {
+      _appliedGlslMarkerContext = null;
+    }
   }
 
-  void _onLog(Player player, PlayerLog event) {
-    if (_disposed ||
-        _logFallbackSuppressed ||
-        !identical(_player, player) ||
-        _appliedMode == SuperResolutionMode.off ||
+  bool _isFatalLogForMode(SuperResolutionMode mode, PlayerLog event) {
+    if (mode == SuperResolutionMode.off ||
         !(event.level.contains('error') || event.level == 'fatal')) {
-      return;
+      return false;
     }
     final String text = event.text;
     final String lower = text.toLowerCase();
-    if (_appliedMode.isGlsl) {
+    if (mode.isGlsl) {
       // 纯缓存读写失败不回退，但编译错误即使提到缓存路径也必须回退。
       final bool cacheOnly =
           lower.contains('cache') &&
@@ -1889,10 +2396,9 @@ class SuperResolutionRuntime {
           !lower.contains('shaderc') &&
           !lower.contains('d3dcompile') &&
           !lower.contains('spirv');
-      if (!cacheOnly && _shaderErrorPattern.hasMatch(text)) {
-        _scheduleFallback('超分辨率加载失败，已回退普通播放');
-      }
-    } else if (_appliedMode.isHardware) {
+      return !cacheOnly && _shaderErrorPattern.hasMatch(text);
+    }
+    if (mode.isHardware) {
       final bool filterDisabled =
           lower.contains('disabling filter') &&
           (lower.contains(_filterLabel) || lower.contains('d3d11vpp'));
@@ -1901,9 +2407,22 @@ class SuperResolutionRuntime {
           lower.contains('videoprocessorblt failed') ||
           lower.contains('could not create id3d11videoprocessoroutputview') ||
           lower.contains('failed to create hw pool');
-      if (filterDisabled || runtimeFailed) {
-        _scheduleFallback('硬件超分不可用，已回退普通播放');
-      }
+      return filterDisabled || runtimeFailed;
+    }
+    return false;
+  }
+
+  void _onLog(Player player, PlayerLog event) {
+    if (_disposed ||
+        _logFallbackSuppressed ||
+        !identical(_player, player) ||
+        !_isFatalLogForMode(_appliedMode, event)) {
+      return;
+    }
+    if (_appliedMode.isGlsl) {
+      _scheduleFallback('超分辨率加载失败，已回退普通播放');
+    } else if (_appliedMode.isHardware) {
+      _scheduleFallback('硬件超分不可用，已回退普通播放');
     }
   }
 
@@ -1927,7 +2446,10 @@ class SuperResolutionRuntime {
     _pendingApplySub = null;
     _invalidateBackgroundCompile();
     _enqueueTask(() async {
-      if (markerContext != null) {
+      if (_disposed) return false;
+      final bool ownsCurrent =
+          fallbackGen == _generation && identical(_player, player);
+      if (ownsCurrent && markerContext != null) {
         await _removeWarmMarker(
           cacheDir: markerContext.cacheDir,
           mode: markerContext.mode,
@@ -1940,8 +2462,22 @@ class SuperResolutionRuntime {
         );
       }
       if (_disposed) return false;
-      if (bridge != null) await _cleanMpv(bridge, controller);
-      await _resumeBackgroundCompilePause();
+      if (bridge != null) {
+        if (fallbackGen == _generation && identical(_player, player)) {
+          await _cleanMpv(
+            bridge,
+            controller,
+            expectedGen: fallbackGen,
+            ownerPlayer: player,
+          );
+        } else {
+          // 已被新主播放器热接管/取代：仅清理旧播放器本身，绝不污染新主状态。
+          await _cleanPreloadMpv(bridge, controller);
+        }
+      }
+      if (!_disposed && fallbackGen == _generation) {
+        await _resumeBackgroundCompilePause();
+      }
       if (!_disposed && fallbackGen == _generation) {
         onFallback?.call(message);
       }
@@ -1962,6 +2498,10 @@ class SuperResolutionRuntime {
     _backgroundCompileCanceled = false;
     _backgroundCompileInFlight = false;
     _appliedGlslMarkerContext = null;
+    for (final PreloadSuperResolutionState state in _preloadStates) {
+      state._detachLog();
+    }
+    _preloadStates.clear();
     _precompileController.dispose();
     unawaited(_logSub?.cancel());
     unawaited(_videoParamsSub?.cancel());
@@ -2001,6 +2541,40 @@ class _PendingBackgroundCompile {
   final bool expectPlaying;
   final bool allowAutoPause;
   final Set<String> previousCacheFiles;
+}
+
+/// 预加载播放器提前应用完成的超分快照：供提升为主播放器时直接复用，
+/// 跳过重复下发着色器与 `setSize`（避免换集瞬间重建 D3D11 纹理）。
+class PreloadSuperResolutionState {
+  PreloadSuperResolutionState._(
+    this._markerContext, {
+    required this.mode,
+    required this.tier,
+    this.textureSize,
+  });
+
+  final SuperResolutionMode mode;
+  final SuperResolutionTier tier;
+  final ({int width, int height})? textureSize;
+  final _GlslMarkerContext? _markerContext;
+
+  StreamSubscription<PlayerLog>? _logSub;
+  Future<void>? _cleanupInFlight;
+  bool _failed = false;
+
+  /// 预挂载、预热或驻留期间是否已捕获到超分错误并触发清理。
+  bool get failed => _failed;
+
+  bool matches(SuperResolutionMode targetMode, SuperResolutionTier targetTier) =>
+      !_failed && mode == targetMode && tier == targetTier;
+
+  void _detachLog() {
+    final StreamSubscription<PlayerLog>? sub = _logSub;
+    _logSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+  }
 }
 
 class _GlslMarkerContext {

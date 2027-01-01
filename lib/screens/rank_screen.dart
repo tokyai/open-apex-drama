@@ -5,8 +5,9 @@ import '../models/catalog.dart';
 import '../models/drama.dart';
 import '../providers/data_providers.dart';
 import '../theme/app_colors.dart';
-import '../widgets/ambient_glow.dart';
+import '../widgets/duo_layout.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/page_backdrop.dart';
 import '../widgets/page_header.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/rank_entries_sliver.dart';
@@ -74,7 +75,6 @@ class _RankScreenState extends ConsumerState<RankScreen> {
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
-    final double horizontal = horizontalPagePadding(context);
     final AsyncValue<RankPage> pageAsync = _pageAsync;
     final RankPage? page = pageAsync.value;
     if (page != null) {
@@ -107,65 +107,83 @@ class _RankScreenState extends ConsumerState<RankScreen> {
         false;
 
     return Scaffold(
-      backgroundColor: colors.page,
-      body: AmbientGlow(
-        child: Column(
-          children: <Widget>[
-            PageHeader(title: '榜单', showBack: widget.showBack),
-            Expanded(
-              child: SafeArea(
-                top: false,
-                bottom: false,
-                child: CustomScrollView(
-                  slivers: <Widget>[
-                    SliverToBoxAdapter(
-                      child: _pad(
-                        horizontal,
-                        8,
-                        Text(
-                          '全站榜单',
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.3,
-                            color: colors.textSecondary,
-                          ),
-                        ),
-                      ),
-                    ),
-                    SliverToBoxAdapter(
-                      child: _pad(
-                        horizontal,
-                        12,
-                        menu.isEmpty
-                            ? (pageAsync.isLoading
-                                  ? const RankSkeletonTabs()
-                                  : const SizedBox.shrink())
-                            : RankTabBar(
-                                contentLabels: menu.contentLabels,
-                                contentIds: menu.contentIds,
-                                selectedContentIndex: contentIndex,
-                                onContentSelected: (String id) =>
-                                    _onContentSelected(id, visibleContentId),
-                                boardLabels: <String>[
-                                  for (final RankTab board in boards)
-                                    board.label,
-                                ],
-                                boardIds: <String>[
-                                  for (final RankTab board in boards)
-                                    board.boardId,
-                                ],
-                                selectedBoardIndex:
-                                    awaitingDefaultBoard ? -1 : boardIndex,
-                                onBoardSelected: _onBoardSelected,
+      // 作为一级页签时底衬在外壳那层，自己的底色要让开。
+      backgroundColor: PageBackdrop.drawnOutside(context)
+          ? Colors.transparent
+          : colors.page,
+      body: PageBackdrop(
+        child: AdaptivePage(
+          showBack: widget.showBack,
+          // 边距与列数要按扣掉安全区后的宽度算，须取 AdaptivePage 之内的
+          // context。
+          child: Builder(
+            builder: (BuildContext context) {
+              final double horizontal = horizontalPagePadding(context);
+              return Column(
+                children: <Widget>[
+                  PageHeader(title: '榜单', showBack: widget.showBack),
+                  Expanded(
+                    child: SafeArea(
+                      top: false,
+                      bottom: false,
+                      child: CustomScrollView(
+                        slivers: <Widget>[
+                          SliverToBoxAdapter(
+                            child: _pad(
+                              horizontal,
+                              8,
+                              Text(
+                                '全站榜单',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.3,
+                                  color: colors.textSecondary,
+                                ),
                               ),
+                            ),
+                          ),
+                          SliverToBoxAdapter(
+                            child: _pad(
+                              horizontal,
+                              12,
+                              menu.isEmpty
+                                  ? (pageAsync.isLoading
+                                        ? const RankSkeletonTabs()
+                                        : const SizedBox.shrink())
+                                  : RankTabBar(
+                                      contentLabels: menu.contentLabels,
+                                      contentIds: menu.contentIds,
+                                      selectedContentIndex: contentIndex,
+                                      onContentSelected: (String id) =>
+                                          _onContentSelected(id, visibleContentId),
+                                      boardLabels: <String>[
+                                        for (final RankTab board in boards)
+                                          board.label,
+                                      ],
+                                      boardIds: <String>[
+                                        for (final RankTab board in boards)
+                                          board.boardId,
+                                      ],
+                                      selectedBoardIndex:
+                                          awaitingDefaultBoard ? -1 : boardIndex,
+                                      onBoardSelected: _onBoardSelected,
+                                    ),
+                            ),
+                          ),
+                          ..._bodySlivers(
+                            context,
+                            pageAsync,
+                            horizontal,
+                            actorSkeleton,
+                          ),
+                        ],
                       ),
                     ),
-                    ..._bodySlivers(pageAsync, horizontal, actorSkeleton),
-                  ],
-                ),
-              ),
-            ),
-          ],
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -200,6 +218,7 @@ class _RankScreenState extends ConsumerState<RankScreen> {
 
   /// 榜单主体：切分类/首载骨架，错误重试，空数据，正常列表。
   List<Widget> _bodySlivers(
+    BuildContext context,
     AsyncValue<RankPage> pageAsync,
     double horizontal,
     bool actorSkeleton,
@@ -212,7 +231,9 @@ class _RankScreenState extends ConsumerState<RankScreen> {
           columns: rankColumns(MediaQuery.sizeOf(context).width),
           isActor: actorSkeleton,
         ),
-        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+        SliverToBoxAdapter(
+          child: SizedBox(height: 24 + duoBottomInset(context)),
+        ),
       ];
     }
 
@@ -254,7 +275,9 @@ class _RankScreenState extends ConsumerState<RankScreen> {
         horizontalPadding: horizontal,
         onOpen: _openDrama,
       ),
-      const SliverToBoxAdapter(child: SizedBox(height: 24)),
+      SliverToBoxAdapter(
+        child: SizedBox(height: 24 + duoBottomInset(context)),
+      ),
     ];
   }
 
