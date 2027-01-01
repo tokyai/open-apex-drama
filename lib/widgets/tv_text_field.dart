@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../app_state/tv_prefs.dart';
 import '../services/device_profile.dart';
+import 'ui_scale_scope.dart';
 
 /// 电视遥控模式下可正常填写的文本框（issue #166 同根修复）。
 ///
@@ -133,6 +134,7 @@ class _TvTextFieldState extends State<TvTextField>
       canRequestFocus: false,
       onKeyEvent: _handleConfirmKey,
       child: TextField(
+        contextMenuBuilder: UiScaleScope.buildTextContextMenu,
         controller: widget.controller,
         focusNode: _focusNode,
         autofocus: widget.autofocus,

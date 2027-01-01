@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show SliverConstraints;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -23,11 +25,14 @@ import '../widgets/ambient_glow.dart';
 import '../widgets/app_icon_button.dart';
 import '../widgets/app_pill_button.dart';
 import '../widgets/drama_card.dart';
+import '../widgets/duo_layout.dart';
+import '../widgets/duo_reflow.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/section_header.dart';
 import '../widgets/soft_chip.dart';
 import '../widgets/tv_search_keyboard.dart';
+import '../widgets/ui_scale_scope.dart';
 import 'drama_detail_screen.dart';
 
 /// 搜索页入口：压栈全屏搜索页。
@@ -40,20 +45,39 @@ Future<void> openSearch(
   );
 }
 
-/// 搜索页三态：
+/// 红果搜索页三态，扩展片源只显示历史和本源的提交结果。
 /// 1. 未输入 → [searchHomeProvider]（猜你想搜 + 热搜榜）；
 /// 2. 输入中（350ms debounce 后）→ [suggestProvider] 联想词；
 /// 3. 已提交 → [searchResultProvider] 结果网格。
-class SearchScreen extends ConsumerStatefulWidget {
+class SearchScreen extends StatelessWidget {
   const SearchScreen({super.key, this.source = DramaSource.hongguo});
 
   final DramaSource source;
 
   @override
-  ConsumerState<SearchScreen> createState() => _SearchScreenState();
+  Widget build(BuildContext context) {
+    // 边距与网格列数都按 AdaptivePage 扣除安全区后的宽度算，因此整块内容
+    // 作为独立组件放在它之下。热搜榜分两栏时要知道折痕在哪，也在这一层解出。
+    return Scaffold(
+      body: AmbientGlow(
+        child: AdaptivePage(
+          child: ContentFoldScope(child: _SearchBody(source: source)),
+        ),
+      ),
+    );
+  }
 }
 
-class _SearchScreenState extends ConsumerState<SearchScreen>
+class _SearchBody extends ConsumerStatefulWidget {
+  const _SearchBody({required this.source});
+
+  final DramaSource source;
+
+  @override
+  ConsumerState<_SearchBody> createState() => _SearchBodyState();
+}
+
+class _SearchBodyState extends ConsumerState<_SearchBody>
     with WidgetsBindingObserver {
   static const Duration _suggestDebounce = Duration(milliseconds: 350);
 
@@ -328,9 +352,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
     // 全拼键盘依赖红果联想。扩展片源保留系统输入框，不把输入内容发给其他片源。
     final bool tvKeyboard = tvControlModeNotifier.value && !extendedSource;
     final double sliverHorizontal = tvKeyboard ? 0 : horizontal;
-    final double contentWidth = tvKeyboard
-        ? MediaQuery.sizeOf(context).width - horizontal * 2 - 420 - 24
-        : pageContentWidth(context);
+    // 海报高度由列宽推出，内容宽度必须与实际内边距一致，否则比例会变形。
+    final double contentWidth = math.max(
+      0,
+      MediaQuery.sizeOf(context).width -
+          horizontal * 2 -
+          (tvKeyboard ? 420 + 24 : 0),
+    );
 
     final List<Widget> bodySlivers;
     if (extendedSource) {
@@ -340,7 +368,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
     } else if (_showSuggestions) {
       bodySlivers = _suggestSlivers(sliverHorizontal);
     } else {
-      bodySlivers = _homeSlivers(sliverHorizontal);
+      bodySlivers = _homeSlivers(sliverHorizontal, allowColumns: !tvKeyboard);
     }
 
     final Widget? sourceTabs = multiSource
@@ -369,9 +397,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
         ],
       );
     }
-    return Scaffold(
-      body: AmbientGlow(child: SafeArea(bottom: false, child: content)),
-    );
+    return SafeArea(bottom: false, child: content);
   }
 
   // 热搜和联想是红果专属能力，扩展片源只在提交后读取自己的结果。
@@ -451,16 +477,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    AppIconButton(
-                      icon: Icons.arrow_back_ios_new_rounded,
-                      tooltip: '返回',
-                      onPressed: () =>
-                          Navigator.of(context).maybePop(),
-                      size: 38,
-                      iconSize: 20,
-                      plain: true,
-                    ),
-                    const SizedBox(width: 8),
+                    // Duo 竖栏姿态下返回键由 AdaptivePage 放进竖栏。
+                    if (!AdaptivePage.backInStripOf(context)) ...<Widget>[
+                      AppIconButton(
+                        icon: Icons.arrow_back_ios_new_rounded,
+                        tooltip: '返回',
+                        onPressed: () =>
+                            Navigator.of(context).maybePop(),
+                        size: 38,
+                        iconSize: 20,
+                        plain: true,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     Text(
                       '搜索',
                       style: TextStyle(
@@ -498,19 +527,28 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
 
   Widget _buildTopBar(BuildContext context, double horizontal) {
     final AppColors colors = context.colors;
+    // Duo 竖栏姿态下返回键由 AdaptivePage 放进竖栏，搜索框直接顶到左边距。
+    final bool backInStrip = AdaptivePage.backInStripOf(context);
     return Padding(
-      padding: EdgeInsets.fromLTRB(horizontal - 8, 6, horizontal, 4),
+      padding: EdgeInsets.fromLTRB(
+        backInStrip ? horizontal : horizontal - 8,
+        6,
+        horizontal,
+        4,
+      ),
       child: Row(
         children: <Widget>[
-          AppIconButton(
-            icon: Icons.arrow_back_ios_new_rounded,
-            tooltip: '返回',
-            onPressed: () => Navigator.of(context).maybePop(),
-            size: 38,
-            iconSize: 20,
-            plain: true,
-          ),
-          const SizedBox(width: 6),
+          if (!backInStrip) ...<Widget>[
+            AppIconButton(
+              icon: Icons.arrow_back_ios_new_rounded,
+              tooltip: '返回',
+              onPressed: () => Navigator.of(context).maybePop(),
+              size: 38,
+              iconSize: 20,
+              plain: true,
+            ),
+            const SizedBox(width: 6),
+          ],
           Expanded(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 13),
@@ -524,6 +562,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
                 canRequestFocus: false,
                 onKeyEvent: _handleTvConfirmKey,
                 child: TextField(
+                contextMenuBuilder: UiScaleScope.buildTextContextMenu,
                 controller: _controller,
                 focusNode: _focusNode,
                 autofocus: true,
@@ -587,7 +626,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
 
   // ---------------------------------------------------------------- 首页态。
 
-  List<Widget> _homeSlivers(double horizontal) {
+  /// [allowColumns]：电视键盘布局的结果区只是右边一栏，热搜榜保持单列。
+  List<Widget> _homeSlivers(double horizontal, {required bool allowColumns}) {
     final AsyncValue<SearchHome> async = ref.watch(searchHomeProvider);
     // 历史是本地数据，不受热搜接口成败影响，因此放在 async.when 之外。
     return <Widget>[..._historySlivers(horizontal), ...async.when(
@@ -666,18 +706,45 @@ class _SearchScreenState extends ConsumerState<SearchScreen>
           else
             SliverPadding(
               padding: EdgeInsets.fromLTRB(horizontal + 6, 4, horizontal, 0),
-              sliver: SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (BuildContext context, int index) {
+              sliver: SliverLayoutBuilder(
+                builder: (BuildContext context, SliverConstraints constraints) {
+                  // 内容区够宽时榜单排成两栏（行优先，与榜单页一致）：一行一条
+                  // 在宽屏上是名次在最左、热度在最右，中间空一大片。
+                  final double width = constraints.crossAxisExtent;
+                  final PaneSplit? split =
+                      allowColumns && reflowsToTwoPanes(context, width + 6)
+                      ? paneSplit(context, width: width, margin: horizontal + 6)
+                      : null;
+                  final int columns = split == null ? 1 : 2;
+                  Widget row(int index) {
                     final SearchCandidate candidate = home.hotBoard[index];
                     return _HotRow(
                       rank: index + 1,
                       candidate: candidate,
                       onTap: () => _openCandidate(candidate),
                     );
-                  },
-                  childCount: home.hotBoard.length,
-                ),
+                  }
+
+                  return SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (BuildContext context, int index) {
+                        if (split == null) {
+                          return row(index);
+                        }
+                        final int first = index * 2;
+                        return TwoPaneRow(
+                          split: split,
+                          leading: row(first),
+                          trailing: first + 1 < home.hotBoard.length
+                              ? row(first + 1)
+                              : const SizedBox.shrink(),
+                        );
+                      },
+                      childCount:
+                          (home.hotBoard.length + columns - 1) ~/ columns,
+                    ),
+                  );
+                },
               ),
             ),
         ],

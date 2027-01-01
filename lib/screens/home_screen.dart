@@ -1,6 +1,6 @@
-import 'dart:io' show Platform;
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,10 +9,13 @@ import '../data/mock_data.dart';
 import '../models/drama.dart';
 import '../providers/data_providers.dart';
 import '../theme/app_colors.dart';
-import '../widgets/ambient_glow.dart';
 import '../widgets/app_icon_button.dart';
 import '../widgets/carousel_key_handler.dart';
 import '../widgets/drama_card.dart';
+import '../widgets/drama_compact_tile.dart';
+import '../widgets/duo_layout.dart';
+import '../widgets/duo_reflow.dart';
+import '../widgets/page_backdrop.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/poster_artwork.dart';
 import '../widgets/section_header.dart';
@@ -31,8 +34,8 @@ bool homeCarouselVisible({required bool isDesktop, required bool tvMode}) =>
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key, this.onOpenRankTab, this.onOpenUpdatesTab});
 
-  /// 桌面宽窗下由 AppShell 注入：榜单 / 最近更新已是一级页签，点首页入口
-  /// 直接切页签；窄窗（移动底部导航）为 null 或不生效，仍走 push。
+  /// 仅在 AppShell 显示侧边栏时注入：榜单 / 最近更新已是一级页签，点首页
+  /// 入口直接切页签；其余布局的导航没有这两项，为 null，走 push。
   final VoidCallback? onOpenRankTab;
   final VoidCallback? onOpenUpdatesTab;
 
@@ -46,7 +49,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// 桌面（Windows / macOS / Linux）走宽窗布局：隐藏首页轮播、海报限高 380。
   /// 移动端保留轮播并按原始比例撑高。
   static bool get _isDesktop =>
-      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.linux;
 
   int _tabIndex = 0;
 
@@ -56,9 +61,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// 本地轮转次数：仅在服务端没有下一页（单页频道 / 降级数据）时使用。
   int _rotation = 0;
 
-  /// 当前频道数据（含 mock 降级标记）。
-  AsyncValue<HomeFeed> get _feedAsync =>
-      ref.watch(homeFeedProvider(HomeFeedKey(_tabs[_tabIndex], _cursor)));
+  HomeFeedKey get _feedKey => HomeFeedKey(_tabs[_tabIndex], _cursor);
 
   /// 兜底轮转：服务端已无下一页时至少让「换一换」有可见反馈。
   List<Drama> _rotated(List<Drama> base) {
@@ -71,7 +74,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   /// 「换一换」：优先取服务端的下一页内容，没有下一页才退回本地轮转。
   void _shuffleFeed() {
-    final HomeFeed? feed = _feedAsync.value;
+    final HomeFeed? feed = ref.read(homeFeedProvider(_feedKey)).value;
     if (feed == null) {
       return; // 上一页还没加载完，避免并发翻页。
     }
@@ -93,15 +96,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     openSearch(context);
   }
 
-  /// 与 AppShell 相同的宽窗断点：达到即为桌面布局（侧栏一级页签）。
-  static const double _wideLayoutBreakpoint = 720;
-
-  bool get _wideLayout =>
-      MediaQuery.sizeOf(context).width >= _wideLayoutBreakpoint;
-
   void _openRank() {
-    if (_wideLayout && widget.onOpenRankTab != null) {
-      widget.onOpenRankTab!();
+    final VoidCallback? openTab = widget.onOpenRankTab;
+    if (openTab != null) {
+      openTab();
       return;
     }
     Navigator.of(context).push(
@@ -112,32 +110,60 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   void _openUpdates() {
-    if (_wideLayout && widget.onOpenUpdatesTab != null) {
-      widget.onOpenUpdatesTab!();
+    final VoidCallback? openTab = widget.onOpenUpdatesTab;
+    if (openTab != null) {
+      openTab();
       return;
     }
     openRecentUpdates(context);
   }
 
   void _retry() {
-    ref.invalidate(homeFeedProvider(HomeFeedKey(_tabs[_tabIndex], _cursor)));
+    ref.invalidate(homeFeedProvider(_feedKey));
   }
 
+  /// 折痕位置要在页面自己的 SafeArea 之外解出，页面主体放进它下面构建。
   @override
   Widget build(BuildContext context) {
+    // 在当前 Consumer 订阅频道，折痕下的 Builder 只读取布局和本次数据。
+    final feedAsync = ref.watch(homeFeedProvider(_feedKey));
+    return ContentFoldScope(
+      child: Builder(builder: (context) => _buildPage(context, feedAsync)),
+    );
+  }
+
+  Widget _buildPage(BuildContext context, AsyncValue<HomeFeed> feedAsync) {
     final double horizontal = horizontalPagePadding(context);
     final double contentWidth = pageContentWidth(context);
     final int columns = dramaGridColumns(contentWidth);
     final double cardWidth = (contentWidth - (columns - 1) * 11) / columns;
     final double itemExtent = cardWidth * 4 / 3 + 62;
-    final AsyncValue<HomeFeed> feedAsync = _feedAsync;
     // 「换一换」轮转后的展示列表；推荐网格与轮播共用，否则桌面端点了没反应。
     final List<Drama> feed = _rotated(
       feedAsync.value?.items ?? const <Drama>[],
     );
     final HomeFeed? feedValue = feedAsync.value;
+    // 首页轮播：移动端保留；桌面版与电视遥控模式暂时隐藏（宽窗下
+    // 横幅比例失衡，且当前没有运营位内容；电视上还与遥控左右键打架）。
+    // _HeroCarousel 代码保留，恢复时去掉条件即可。读法与搜索页一致，
+    // 切页签回来时会随页面重建重新取值。
+    final bool showCarousel = homeCarouselVisible(
+      isDesktop: _isDesktop,
+      tvMode: tvControlModeNotifier.value,
+    );
+    // 内容区够宽时顶部分两栏：轮播在左，页面底部的「最近更新」提到右栏，
+    // 首屏多露一段内容，而不是把横幅拉成一条。加载中也按两栏占位，
+    // 数据落地时右栏不跳。
+    final _TopPanes? panes =
+        showCarousel && (feed.isNotEmpty || feedAsync.isLoading)
+        ? _TopPanes.resolve(
+            context,
+            contentWidth: contentWidth,
+            margin: horizontal,
+          )
+        : null;
 
-    return AmbientGlow(
+    return PageBackdrop(
       child: SafeArea(
         bottom: false,
         child: CustomScrollView(
@@ -170,18 +196,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ),
                 ),
               ),
-            // 首页轮播：移动端保留；桌面版与电视遥控模式暂时隐藏（宽窗下
-            // 横幅比例失衡，且当前没有运营位内容；电视上还与遥控左右键打架）。
-            // _HeroCarousel 代码保留，恢复时去掉条件即可。读法与搜索页一致，
-            // 切页签回来时会随页面重建重新取值。
-            if (homeCarouselVisible(
-              isDesktop: _isDesktop,
-              tvMode: tvControlModeNotifier.value,
-            ))
+            if (showCarousel)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 0),
                 sliver: SliverToBoxAdapter(
-                  child: HomeBanners(feed),
+                  child: TwoPaneRow(
+                    split: panes?.split,
+                    leading: HomeBanners(feed, height: panes?.height),
+                    trailing: panes == null
+                        ? null
+                        : SizedBox(
+                            height: panes.height,
+                            child: _RecentUpdatesPane(
+                              key: const ValueKey<String>('home-updates-pane'),
+                              onMore: _openUpdates,
+                            ),
+                          ),
+                  ),
                 ),
               ),
             SliverToBoxAdapter(
@@ -235,23 +266,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   }, childCount: feed.length),
                 ),
               ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(horizontal, 26, horizontal, 12),
-                child: SectionHeader(
-                  title: '最近更新',
-                  trailing: '查看更多',
-                  onTrailingTap: _openUpdates,
+            // 已提到顶部右栏时这里不再重复。
+            if (panes == null) ...<Widget>[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(horizontal, 26, horizontal, 12),
+                  child: SectionHeader(
+                    title: '最近更新',
+                    trailing: '查看更多',
+                    onTrailingTap: _openUpdates,
+                  ),
                 ),
               ),
-            ),
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: _RecentUpdatesRow.heightFor(context),
+                  child: _RecentUpdatesRow(horizontal: horizontal),
+                ),
+              ),
+            ],
             SliverToBoxAdapter(
               child: SizedBox(
-                height: 198,
-                child: _RecentUpdatesRow(horizontal: horizontal),
+                height: 26 + duoBottomInset(context),
               ),
             ),
-            const SliverToBoxAdapter(child: SizedBox(height: 26)),
           ],
         ),
       ),
@@ -493,8 +531,9 @@ class _TopTab extends StatelessWidget {
 
 /// 每份推荐列表独立持有轮播位置，切换片源时不会滚动原首页。
 class HomeBanners extends StatefulWidget {
-  const HomeBanners(this.feed, {super.key});
+  const HomeBanners(this.feed, {super.key, this.height});
   final List<Drama> feed;
+  final double? height;
 
   @override
   State<HomeBanners> createState() => _HomeBannersState();
@@ -517,6 +556,7 @@ class _HomeBannersState extends State<HomeBanners> {
       controller: _controller,
       activeIndex: _index,
       banners: widget.feed.take(3).toList(growable: false),
+      height: widget.height,
       onPageChanged: _onPageChanged,
     );
   }
@@ -530,6 +570,7 @@ class _HeroCarousel extends StatelessWidget {
     required this.activeIndex,
     required this.banners,
     required this.onPageChanged,
+    this.height,
   });
 
   final PageController controller;
@@ -537,23 +578,42 @@ class _HeroCarousel extends StatelessWidget {
   final List<Drama> banners;
   final ValueChanged<int> onPageChanged;
 
+  /// 分栏时由外层定高（与右栏对齐）；为空按自身宽度算。
+  final double? height;
+
+  /// 维持 1.30 竖版比例但限高 380：更宽的窗口不再线性撑高（1.30 在 900+
+  /// 宽会撑出 700px）。iPhone Duo 横向窗口矮，再限到窗高的 55%，首屏才露得出推荐列表。
+  static double heightFor(BuildContext context, double width) {
+    final double natural = width / 1.30;
+    if (_HomeScreenState._isDesktop) {
+      return math.min(natural, 380);
+    }
+    return isIPhoneDuo(context)
+        ? math.min(natural, MediaQuery.sizeOf(context).height * 0.55)
+        : math.min(natural, 380);
+  }
+
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
     if (banners.isEmpty) {
-      return const SizedBox(height: 0);
+      // 分栏加载中：按定好的高度占位，右栏已经在了，左边不能空着。
+      return height == null
+          ? const SizedBox(height: 0)
+          : Container(
+              height: height,
+              decoration: BoxDecoration(
+                color: colors.surfaceMuted,
+                borderRadius: BorderRadius.circular(18),
+              ),
+            );
     }
-    final bool desktop = _HomeScreenState._isDesktop;
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
-          // 移动端维持 1.30 竖版比例；桌面同比例但限高 380：更宽的窗口
-          // 不再线性撑高（1.30 在 900+ 宽会撑出 700px），窄窗口自动回到
-          // 原比例，任何宽度都不会压到底部标题溢出。
-          final double height = math.min(constraints.maxWidth / 1.30, 380);
           return SizedBox(
-            height: desktop ? height : constraints.maxWidth / 1.30,
+            height: height ?? heightFor(context, constraints.maxWidth),
             child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
@@ -691,25 +751,34 @@ class _HeroPage extends StatelessWidget {
                     ),
                     _Dot(),
                   ],
+                  // 大字号下这一行会比半屏宽的轮播还长，后两段可收窄省略。
                   if (drama.viewers.isNotEmpty) ...<Widget>[
-                    Text(
-                      '${drama.viewers}在追',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.2,
-                        color: Colors.white.withValues(alpha: 0.78),
+                    Flexible(
+                      child: Text(
+                        '${drama.viewers}在追',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.2,
+                          color: Colors.white.withValues(alpha: 0.78),
+                        ),
                       ),
                     ),
                     _Dot(),
                   ],
                   // 上游集数缺失（0）时隐藏，避免「全0集」。
                   if (drama.episodes > 0)
-                    Text(
-                      '全${drama.episodes}集',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.2,
-                        color: Colors.white.withValues(alpha: 0.78),
+                    Flexible(
+                      child: Text(
+                        '全${drama.episodes}集',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.2,
+                          color: Colors.white.withValues(alpha: 0.78),
+                        ),
                       ),
                     ),
                 ],
@@ -823,19 +892,32 @@ class _UpdateCard extends StatelessWidget {
 }
 
 
+/// 「最近更新」的数据，横滑与分栏右栏共用同一份。
+List<Drama> _recentUpdates(WidgetRef ref) =>
+    ref.watch(newReleasesProvider('')).value ?? mockRecentUpdates;
+
 /// 最近更新横滑：newReleases 真实数据，加载/失败回落 mock 过渡。
 class _RecentUpdatesRow extends ConsumerWidget {
   const _RecentUpdatesRow({required this.horizontal});
 
   final double horizontal;
 
+  /// 卡片高度：封面 148 + 两行文字。常规字号是原先的 198，
+  /// 放大字号时跟着长高，文字不被裁掉。
+  static double heightFor(BuildContext context) {
+    final TextScaler scaler = MediaQuery.textScalerOf(context);
+    return math.max(
+      198,
+      148 + 7 + scaler.scale(12.5) * 1.3 + 2 + scaler.scale(10.5) * 1.25 + 4,
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final AsyncValue<List<Drama>> async =
-        ref.watch(newReleasesProvider(''));
-    final List<Drama> items =
-        async.value ?? mockRecentUpdates;
+    final List<Drama> items = _recentUpdates(ref);
     return ListView.separated(
+      // 分栏时这一行让位给右栏；记住横滑位置，合回单列时还在原处。
+      key: const PageStorageKey<String>('home-recent-updates'),
       scrollDirection: Axis.horizontal,
       padding: EdgeInsets.symmetric(horizontal: horizontal),
       itemCount: items.length,
@@ -847,6 +929,157 @@ class _RecentUpdatesRow extends ConsumerWidget {
           onTap: () => openDramaDetail(context, drama),
         );
       },
+    );
+  }
+}
+
+/// 首页顶部两栏的尺寸：[split] 定左右，两栏同高 [height]。
+@immutable
+class _TopPanes {
+  const _TopPanes({required this.split, required this.height});
+
+  final PaneSplit split;
+  final double height;
+
+  /// 分不了两栏时返回空：内容区不够宽，或右栏按轮播的高度放不下三行
+  /// （矮窗如手机横屏、特大字号），那样的一栏不成其为一栏。
+  static _TopPanes? resolve(
+    BuildContext context, {
+    required double contentWidth,
+    required double margin,
+  }) {
+    if (!reflowsToTwoPanes(context, contentWidth)) {
+      return null;
+    }
+    final PaneSplit split = paneSplit(
+      context,
+      width: contentWidth,
+      margin: margin,
+    );
+    final double height = _HeroCarousel.heightFor(context, split.foldedLeading);
+    if (_RecentUpdatesPane.rowsFor(context, height) <
+        _RecentUpdatesPane.minRows) {
+      return null;
+    }
+    return _TopPanes(split: split, height: height);
+  }
+}
+
+/// 分栏右栏的「最近更新」：与底部横滑同一份数据，改成竖排紧凑列表。
+/// 栏高放得下几行就显示前几条，其余走「查看更多」。
+///
+/// 横滑在页面最底下，加载时拿 mock 垫一下没人看见；这里在首屏，加载中
+/// 改用骨架占位，免得先闪一批假数据再换掉。
+class _RecentUpdatesPane extends ConsumerWidget {
+  const _RecentUpdatesPane({super.key, required this.onMore});
+
+  final VoidCallback onMore;
+
+  static const double _headerGap = 10;
+  static const double _rowGap = 10;
+  static const int _maxRows = 5;
+
+  /// 少于三行就不值得单开一栏。
+  static const int minRows = 3;
+
+  static int _rowsIn(double available, TextScaler scaler) =>
+      ((available + _rowGap) / (DramaCompactTile.minExtent(scaler) + _rowGap))
+          .floor()
+          .clamp(0, _maxRows);
+
+  /// 高 [height] 的一栏放得下几行；标题行的高度按字号估。
+  static int rowsFor(BuildContext context, double height) {
+    final TextScaler scaler = MediaQuery.textScalerOf(context);
+    final double header =
+        math.max(scaler.scale(17.5) * 1.25, scaler.scale(11.5) * 1.2 + 8) + 2;
+    return _rowsIn(height - header - _headerGap, scaler);
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final List<Drama> items = _recentUpdates(ref);
+    final AsyncValue<List<Drama>> async = ref.watch(newReleasesProvider(''));
+    final bool loading = async.isLoading && !async.hasValue;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SectionHeader(
+          title: '最近更新',
+          trailing: '查看更多',
+          onTrailingTap: onMore,
+        ),
+        const SizedBox(height: _headerGap),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final int rows = _rowsIn(
+                constraints.maxHeight,
+                MediaQuery.textScalerOf(context),
+              );
+              if (rows == 0) {
+                return const SizedBox.shrink();
+              }
+              // 行高均分栏高：最后一行的封面底边正好与轮播底边对齐。
+              final double extent =
+                  (constraints.maxHeight - (rows - 1) * _rowGap) / rows;
+              final int count = loading ? rows : math.min(rows, items.length);
+              return Column(
+                children: <Widget>[
+                  for (int i = 0; i < count; i++) ...<Widget>[
+                    if (i > 0) const SizedBox(height: _rowGap),
+                    SizedBox(
+                      height: extent,
+                      child: loading
+                          ? const _UpdateRowSkeleton()
+                          : DramaCompactTile(
+                              drama: items[i],
+                              onTap: () => openDramaDetail(context, items[i]),
+                            ),
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 右栏加载中的一行占位，形状与 [DramaCompactTile] 对应。
+class _UpdateRowSkeleton extends StatelessWidget {
+  const _UpdateRowSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final Color base = context.colors.surfaceMuted;
+    Widget bar(double width, double height) => Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: base,
+        borderRadius: BorderRadius.circular(4),
+      ),
+    );
+    return Row(
+      children: <Widget>[
+        AspectRatio(
+          aspectRatio: 3 / 4,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: base,
+              borderRadius: BorderRadius.circular(8),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[bar(120, 12), const SizedBox(height: 8), bar(84, 9)],
+        ),
+      ],
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -18,6 +19,8 @@ import '../theme/app_colors.dart';
 import '../widgets/ambient_glow.dart';
 import '../widgets/app_bottom_nav.dart';
 import '../widgets/app_side_nav.dart';
+import '../widgets/duo_layout.dart';
+import '../widgets/duo_tab_bar.dart';
 import '../widgets/update_channel_guide.dart';
 import 'category_screen.dart';
 import 'drama_detail_screen.dart';
@@ -42,10 +45,12 @@ class _AppShellState extends ConsumerState<AppShell> {
   // 榜单、最近更新只有桌面侧边栏展示，移动端底部导航不含，但页始终在栈内。
   static const int _rankTab = 3;
   static const int _updatesTab = 4;
+  static const int _feedTab = 2;
   static const int _followingTabIndex = 5;
 
   /// 宽窗断点：达到即用左侧导航栏（桌面），否则底部导航（移动端）。
   /// 手机竖屏宽度（含平板 1/2 分屏）远低于该值，行为不变。
+  /// iPhone Duo 竖栏姿态不看宽度，一律用竖排标签栏（见 [DuoTabBar]）。
   static const double _wideLayoutBreakpoint = 720;
 
   int _index = 0;
@@ -56,7 +61,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   /// 桌面侧边栏收起态（只显示图标），由侧边栏底部按钮切换，仅会话内生效。
   bool _sideNavCollapsed = false;
 
-  /// 内容栈的 GlobalKey：宽窄布局切换时 IndexedStack 在树中换位置
+  /// 内容栈的 GlobalKey：三种布局切换时 IndexedStack 在树中换位置
   /// （直接 child ↔ Expanded），没有它七页的 State 会被重建。
   /// 折叠屏每次折叠/展开都跨 720 断点，未修前首页滚动位置会被清掉。
   final GlobalKey _contentKey = GlobalKey();
@@ -226,31 +231,26 @@ class _AppShellState extends ConsumerState<AppShell> {
     setState(() => _index = 1);
   }
 
-  /// 红果页面仍自行管理频道、筛选和缓存。演示模式不接入真实片源。
-  Widget _withSources(Widget original, {bool home = false}) {
-    if (ref.watch(dataModeProvider) == DataMode.mock) return original;
-    return SourceBrowser(
-      original: original,
-      banners: home ? HomeBanners.new : null,
-      repo: ref.watch(sourceRepositoryProvider),
-      onOpen: (drama) => openDramaDetail(context, drama),
-      onSearch: (source) => openSearch(context, source: source),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
     final bool isDark = context.isDark;
-    // 在 Consumer 的 build 期间完成订阅，布局回调只负责摆放页面。
-    final home = _withSources(
-      HomeScreen(
-        onOpenRankTab: () => _selectTab(_rankTab),
-        onOpenUpdatesTab: () => _selectTab(_updatesTab),
-      ),
-      home: true,
-    );
-    final category = _withSources(const CategoryScreen());
+    // 只在 Consumer 构建时订阅片源。首页的导航回调要等布局确定后才能注入。
+    final sourceRepo = ref.watch(dataModeProvider) == DataMode.sdk
+        ? ref.watch(sourceRepositoryProvider)
+        : null;
+    Widget withSources(Widget original, {bool home = false}) {
+      if (sourceRepo == null) return original;
+      return SourceBrowser(
+        original: original,
+        banners: home ? HomeBanners.new : null,
+        repo: sourceRepo,
+        onOpen: (drama) => openDramaDetail(context, drama),
+        onSearch: (source) => openSearch(context, source: source),
+      );
+    }
+
+    final category = withSources(const CategoryScreen());
     // 保活 WebDAV 同步控制器：应用启动即挂上变更监听与每日检查，
     // 不需要用户先打开同步设置页。
     if (WebDavSyncController.isSupported) {
@@ -270,28 +270,54 @@ class _AppShellState extends ConsumerState<AppShell> {
       value: overlayStyle,
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
-          final bool wide = constraints.maxWidth >= _wideLayoutBreakpoint;
+          final DuoPose? pose = DuoPose.of(context);
+          final bool wide =
+              pose == null && constraints.maxWidth >= _wideLayoutBreakpoint;
+          // 榜单 / 最近更新只在桌面侧边栏里是一级页签，首页入口据此切页签；
+          // iPhone Duo 与窄窗（底部导航无这两项）都改走 push，避免切进无返回键的隐藏 Tab。
+          final bool duo = isIPhoneDuo(context);
+          final bool hasSideNavTabs = wide && !duo;
+          final home = HomeScreen(
+            onOpenRankTab: hasSideNavTabs ? () => _selectTab(_rankTab) : null,
+            onOpenUpdatesTab:
+                hasSideNavTabs ? () => _selectTab(_updatesTab) : null,
+          );
+          // 有侧边栏时内容区按扣掉它之后的宽度排版（不扣的话各页按整窗宽度
+          // 算列数，海报被压扁）。按收起 / 展开的目标宽度算：动画期间只有
+          // 侧边栏自己在变，七页不必逐帧重建。
+          final double sideNavWidth = wide
+              ? AppSideNav.widthOf(context, collapsed: _sideNavCollapsed)
+              : 0;
+          Widget page(Widget child) =>
+              HorizontalInsetPane(leadingWidth: sideNavWidth, child: child);
           final Widget content = IndexedStack(
             key: _contentKey,
             index: _index,
             children: <Widget>[
-              home,
-              category,
+              page(withSources(home, home: true)),
+              page(category),
               // 焦点停在导航上时停播只对遥控器成立：触屏下 _navHasFocus
               // 可能是上一次遥控留下的，不能继续压着看剧的 active。
-              WatchFeedScreen(
-                active: _index == 2 && !(_remoteInput && _navHasFocus),
+              _ImmersivePane(
+                leadingWidth: sideNavWidth,
+                child: WatchFeedScreen(
+                  active: _index == _feedTab && !(_remoteInput && _navHasFocus),
+                ),
               ),
-              const RankScreen(showBack: false),
-              const RecentUpdatesScreen(showBack: false),
-              FollowingScreen(
-                selectedTab: _followingTab,
-                onTabChanged: (FollowingTab tab) =>
-                    setState(() => _followingTab = tab),
+              page(const RankScreen(showBack: false)),
+              page(const RecentUpdatesScreen(showBack: false)),
+              page(
+                FollowingScreen(
+                  selectedTab: _followingTab,
+                  onTabChanged: (FollowingTab tab) =>
+                      setState(() => _followingTab = tab),
+                ),
               ),
-              ProfileScreen(
-                onOpenFollowing: _openFollowing,
-                onOpenCategory: _openCategory,
+              page(
+                ProfileScreen(
+                  onOpenFollowing: _openFollowing,
+                  onOpenCategory: _openCategory,
+                ),
               ),
             ],
           );
@@ -309,31 +335,47 @@ class _AppShellState extends ConsumerState<AppShell> {
             },
             child: Scaffold(
               backgroundColor: colors.page,
-              body: wide
-                  ? Stack(
+              body: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  // 光晕铺满全窗：玻璃侧边栏背后取色、iPhone Duo 竖栏的底衬
+                  // 都是这层。其余布局由页面自己画，不重复。
+                  if (wide || pose != null) const AmbientGlowBackdrop(),
+                  if (wide)
+                    Row(
                       children: <Widget>[
-                        // 光晕铺满全窗，玻璃侧边栏背后取色用的就是这层；
-                        // 内容页各自的 AmbientGlow 会盖住内容区，不受影响。
-                        const Positioned.fill(child: AmbientGlowBackdrop()),
-                        Row(
-                          children: <Widget>[
-                            AppSideNav(
-                              index: _index,
-                              onChanged: _selectTab,
-                              focusNodes: _navNodes,
-                              onNavFocusChange: _onNavFocusChange,
-                              collapsed: _sideNavCollapsed,
-                              onToggleCollapse: () => setState(
-                                () => _sideNavCollapsed = !_sideNavCollapsed,
-                              ),
-                            ),
-                            Expanded(child: content),
-                          ],
+                        AppSideNav(
+                          index: _index,
+                          onChanged: _selectTab,
+                          focusNodes: _navNodes,
+                          onNavFocusChange: _onNavFocusChange,
+                          collapsed: _sideNavCollapsed,
+                          onToggleCollapse: () => setState(
+                            () => _sideNavCollapsed = !_sideNavCollapsed,
+                          ),
                         ),
+                        Expanded(child: content),
                       ],
                     )
-                  : content,
-              bottomNavigationBar: wide
+                  else
+                    content,
+                  if (pose != null) ...<Widget>[
+                    if (_index == _feedTab) _StripScrim(pose: pose),
+                    DuoStrip(
+                      pose: pose,
+                      alignment: Alignment.bottomCenter,
+                      child: DuoTabBar(
+                        index: _index,
+                        onChanged: _selectTab,
+                        focusNodes: _navNodes,
+                        onNavFocusChange: _onNavFocusChange,
+                        immersive: _index == _feedTab,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              bottomNavigationBar: wide || pose != null
                   ? null
                   : AppBottomNav(
                       index: _index,
@@ -344,6 +386,60 @@ class _AppShellState extends ConsumerState<AppShell> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+/// 看剧页专用：画面铺满到刘海底下，只在有侧边栏时去掉已被它占用的左侧。
+/// 右侧安全区原样留给页面。
+class _ImmersivePane extends StatelessWidget {
+  const _ImmersivePane({required this.leadingWidth, required this.child});
+
+  final double leadingWidth;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final MediaQueryData data = MediaQuery.of(context);
+    return MediaQuery(
+      data: data.copyWith(
+        size: Size(math.max(0, data.size.width - leadingWidth), data.size.height),
+        padding: leadingWidth > 0 ? data.padding.copyWith(left: 0) : null,
+      ),
+      child: child,
+    );
+  }
+}
+
+/// 竖栏侧的压暗渐变：身后是亮色海报时，状态栏与标签图标仍看得清。
+class _StripScrim extends StatelessWidget {
+  const _StripScrim({required this.pose});
+
+  final DuoPose pose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      top: 0,
+      bottom: 0,
+      left: pose.onLeft ? 0 : null,
+      right: pose.onLeft ? null : 0,
+      width: pose.stripWidth * 1.6,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: pose.onLeft ? Alignment.centerRight : Alignment.centerLeft,
+              end: pose.onLeft ? Alignment.centerLeft : Alignment.centerRight,
+              colors: <Color>[
+                Colors.black.withValues(alpha: 0),
+                Colors.black.withValues(alpha: 0.5),
+              ],
+              stops: const <double>[0, 0.6],
+            ),
+          ),
+        ),
       ),
     );
   }

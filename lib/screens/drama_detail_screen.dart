@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,7 +21,10 @@ import '../providers/watch_providers.dart';
 import '../services/drama_share.dart';
 import '../theme/detail_palette.dart';
 import '../widgets/app_pill_button.dart';
+import '../widgets/comment_section.dart';
 import '../widgets/drama_detail_desktop_body.dart';
+import '../widgets/duo_fold.dart';
+import '../widgets/duo_layout.dart';
 import '../widgets/episode_ranges.dart';
 import '../widgets/page_layout.dart';
 import '../widgets/poster_artwork.dart';
@@ -46,6 +51,12 @@ class DramaDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
+  /// 双栏布局左右留白；折痕定位也要用，两处须一致。
+  static const double _wideMargin = 28;
+
+  /// 竖栏里每个页面操作按钮的边长。
+  static const double _stripActionSize = 48;
+
   int _tabIndex = 0;
   int? _selectedEpisode;
 
@@ -102,6 +113,10 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     // 加载失败时回退到剧本身的集数字段。
     final String episodesSeriesId =
         showSeasons ? seasons[seasonIndex].seriesId : drama.id;
+    // 剧评组件一挂载就请求红果。入口和当前季都要核对，扩展源不能按同号关联。
+    final bool externalSource = SourceId.isExternal(widget.drama.id) ||
+        SourceId.isExternal(episodesSeriesId);
+    final int tabIndex = externalSource && _tabIndex == 2 ? 0 : _tabIndex;
     final AsyncValue<List<EpisodeInfo>> episodesAsync =
         ref.watch(episodesProvider(episodesSeriesId));
     final seen = history.where((entry) => entry.seriesId == episodesSeriesId).firstOrNull;
@@ -111,8 +126,20 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                 seen.lastEpisodeNumber <= episodeCount ? seen.lastEpisodeNumber : 1);
     // 收藏态与追剧页共用同一 store，状态天然联动。
     final bool isFavorite = ref.watch(isFavoriteProvider(drama.id));
-    final double screenWidth = MediaQuery.sizeOf(context).width;
-    final bool isWide = screenWidth >= 840;
+    // 分栏仍按整窗宽度决定：双栏宽度已随内容区伸缩，普通手机横屏扣掉两侧
+    // 刘海后不足 840 也排得下，且比单列更省高度。
+    final bool isWide = MediaQuery.sizeOf(context).width >= 840;
+    // 三个操作要竖排进竖栏；灵动岛撑高或窗口被画中画压矮到放不下时，
+    // 退回横向顶栏，不让按钮溢出或被裁掉。
+    final DuoPose? duo = DuoPose.of(context);
+    final DuoPose? pose =
+        duo != null && DuoStrip.extentOf(context, duo) >= 3 * _stripActionSize
+        ? duo
+        : null;
+    final DuoFoldSplit? fold = duoFoldSplit(
+      context,
+      contentLeft: MediaQuery.paddingOf(context).left + _wideMargin,
+    );
     // 点集号直接播放与「立即播放」共用同一入口；返回后清掉临时选中，
     // 让季与集回到默认展示。
     Future<void> playAt(int targetEpisode) async {
@@ -139,7 +166,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
         }
         if (!context.mounted) return;
         // 立即播放和桌面选集都要用刚加载的分集检查扩展源的可播状态。
-        if (SourceId.isExternal(drama.id) &&
+        if (externalSource &&
             (targetEpisode < 1 || targetEpisode > ready.length ||
                 !ready[targetEpisode - 1].playable)) {
           ScaffoldMessenger.of(context)
@@ -177,11 +204,6 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
         }
       }
     }
-    final double horizontal = isWide
-        ? 28
-        : (horizontalPagePadding(context) < 20
-              ? 20
-              : horizontalPagePadding(context));
     // 推荐位：聚合数据就绪前用本地 mock 过渡，就绪后换真实推荐。
     // 匿名推荐是通用榜单，标题用服务端给的「更多好剧」而不是「相关推荐」；
     // 类型对齐后可以是「更多漫剧 / 更多电影」，拿不到同类型内容时为空并隐藏。
@@ -191,6 +213,15 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
     // 详情页跟随全局明暗主题：不再强制深色，配色统一走 DetailPalette。
     final DetailPalette palette = DetailPalette.of(context);
     final bool isDark = palette.isDark;
+    final List<Widget> actions = _detailActions(
+      palette: palette,
+      title: drama.title,
+      isFavorite: isFavorite,
+      onToggleFavorite: () => ref
+          .read(favoritesProvider.notifier)
+          .toggleFavorite(snapshotFromDrama(drama)),
+      size: pose == null ? 44 : _stripActionSize,
+    );
     return AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle(
           statusBarColor: Colors.transparent,
@@ -203,6 +234,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
         child: Scaffold(
           backgroundColor: palette.background,
           body: Stack(
+            fit: StackFit.expand,
             children: <Widget>[
               Positioned(
                 top: -180,
@@ -222,22 +254,24 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                   ),
                 ),
               ),
-              SafeArea(
+              HorizontalInsetPane(
+                child: SafeArea(
                 bottom: false,
                 child: Column(
                   children: <Widget>[
-                    _DetailTopBar(
-                      drama: drama,
-                      isFavorite: isFavorite,
-                      onToggleFavorite: () => ref
-                          .read(favoritesProvider.notifier)
-                          .toggleFavorite(snapshotFromDrama(drama)),
-                    ),
+                    // 竖栏姿态下这一行的操作都在竖栏里，不再占内容高度。
+                    if (pose == null) _DetailTopBar(actions: actions),
                     Expanded(
-                      child: SingleChildScrollView(
+                      // 边距按扣除安全区后的宽度算，须在 HorizontalInsetPane 之下取。
+                      child: Builder(
+                        builder: (BuildContext context) {
+                          final double horizontal = isWide
+                              ? _wideMargin
+                              : math.max(20, horizontalPagePadding(context));
+                          return SingleChildScrollView(
                         padding: EdgeInsets.fromLTRB(
                           horizontal,
-                          8,
+                          pose == null ? 8 : 20,
                           horizontal,
                           22 + MediaQuery.paddingOf(context).bottom,
                         ),
@@ -271,7 +305,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                   setState(() => _selectedEpisode = ep);
                                   playAt(ep);
                                 },
-                                onDownloadEpisode: SourceId.isExternal(drama.id)
+                                onDownloadEpisode: externalSource
                                     ? null
                                     : (EpisodeInfo ep) {
                                   ref
@@ -291,9 +325,18 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                     : const <SeasonInfo>[],
                                 selectedSeasonIndex: seasonIndex,
                                 onSelectSeason: _selectSeason,
+                                fold: fold,
                                 isPreparingPlayback: _preparingPlayback,
                                 onPlay: () => playAt(episode),
                               ),
+                              if (!externalSource) ...<Widget>[
+                                const SizedBox(height: 26),
+                                const SectionHeader(title: '观众剧评'),
+                                const SizedBox(height: 12),
+                                CommentListSection.series(
+                                  seriesId: episodesSeriesId,
+                                ),
+                              ],
                             ] else ...<Widget>[
                               _DetailHead(drama: drama),
                               const SizedBox(height: 16),
@@ -313,15 +356,19 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                 const SizedBox(height: 12),
                               ],
                               UnderlineTabs(
-                                labels: const <String>['选集', '详情'],
-                                selectedIndex: _tabIndex,
+                                labels: <String>[
+                                  '选集',
+                                  '详情',
+                                  if (!externalSource) '剧评',
+                                ],
+                                selectedIndex: tabIndex,
                                 dense: true,
                                 showDivider: false,
                                 onChanged: (int index) =>
                                     setState(() => _tabIndex = index),
                               ),
                               const SizedBox(height: 14),
-                              if (_tabIndex == 0)
+                              if (tabIndex == 0)
                                 _EpisodeSection(
                                   drama: drama,
                                   episodes: episodesAsync.value,
@@ -346,7 +393,7 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                   isPreparingPlayback: _preparingPlayback,
                                   onPlay: () => playAt(episode),
                                 )
-                              else
+                              else if (tabIndex == 1)
                                 // 详情里的集数要跟当前选中的季一致，
                                 // 不能一直显示整部剧的总集数。
                                 _SynopsisSection(
@@ -355,6 +402,10 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                                     showSeasons ? seasons[seasonIndex] : null,
                                   ),
                                   payType: detail?.payType ?? 0,
+                                )
+                              else if (!externalSource)
+                                CommentListSection.series(
+                                  seriesId: episodesSeriesId,
                                 ),
                             ],
                             if (related.isNotEmpty) ...<Widget>[
@@ -392,15 +443,73 @@ class _DramaDetailScreenState extends ConsumerState<DramaDetailScreen> {
                         ),
                           ),
                         ),
+                          );
+                        },
                       ),
                     ),
                   ],
                 ),
               ),
+              ),
+              if (pose != null)
+                DuoStrip(
+                  pose: pose,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: actions,
+                  ),
+                ),
             ],
           ),
         ),
     );
+  }
+
+  /// 页面级操作，横向顶栏与 Duo 竖栏共用同一组：返回在前，其余依次排列。
+  List<Widget> _detailActions({
+    required DetailPalette palette,
+    required String title,
+    required bool isFavorite,
+    required VoidCallback onToggleFavorite,
+    required double size,
+  }) {
+    Widget button({
+      required String tooltip,
+      required VoidCallback onPressed,
+      required IconData icon,
+      required double iconSize,
+      Color? color,
+    }) {
+      return IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        icon: Icon(icon, size: iconSize, color: color ?? palette.icon),
+        constraints: BoxConstraints.tightFor(width: size, height: size),
+      );
+    }
+
+    return <Widget>[
+      button(
+        tooltip: '返回',
+        onPressed: () => Navigator.of(context).maybePop(),
+        icon: Icons.arrow_back_ios_new_rounded,
+        iconSize: 19,
+      ),
+      // 图标随收藏状态切换（实心高亮 / 空心）。
+      button(
+        tooltip: isFavorite ? '取消收藏' : '收藏',
+        onPressed: onToggleFavorite,
+        icon: isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
+        iconSize: 22,
+        color: isFavorite ? palette.accentBright : null,
+      ),
+      button(
+        tooltip: '分享',
+        onPressed: () => DramaShare.share(context, title),
+        icon: Icons.ios_share_rounded,
+        iconSize: 20,
+      ),
+    ];
   }
 
   /// 聚合数据未就绪（加载中/失败）时的推荐位过渡列表。
@@ -552,60 +661,18 @@ class _DetailErrorRow extends StatelessWidget {
   }
 }
 
+/// 横向顶栏：返回居左，其余操作居右。
 class _DetailTopBar extends StatelessWidget {
-  const _DetailTopBar({
-    required this.drama,
-    required this.isFavorite,
-    required this.onToggleFavorite,
-  });
+  const _DetailTopBar({required this.actions});
 
-  final Drama drama;
-
-  /// 收藏态：图标随状态切换（实心高亮 / 空心）。
-  final bool isFavorite;
-  final VoidCallback onToggleFavorite;
+  final List<Widget> actions;
 
   @override
   Widget build(BuildContext context) {
-    final DetailPalette palette = DetailPalette.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 2, 8, 0),
       child: Row(
-        children: <Widget>[
-          IconButton(
-            tooltip: '返回',
-            onPressed: () => Navigator.of(context).maybePop(),
-            icon: Icon(
-              Icons.arrow_back_ios_new_rounded,
-              size: 19,
-              color: palette.icon,
-            ),
-            constraints: const BoxConstraints.tightFor(width: 44, height: 44),
-          ),
-          const Spacer(),
-          IconButton(
-            tooltip: isFavorite ? '取消收藏' : '收藏',
-            onPressed: onToggleFavorite,
-            icon: Icon(
-              isFavorite
-                  ? Icons.star_rounded
-                  : Icons.star_outline_rounded,
-              size: 22,
-              color: isFavorite ? palette.accentBright : palette.icon,
-            ),
-            constraints: const BoxConstraints.tightFor(width: 44, height: 44),
-          ),
-          IconButton(
-            tooltip: '分享',
-            onPressed: () => DramaShare.share(context, drama.title),
-            icon: Icon(
-              Icons.ios_share_rounded,
-              size: 20,
-              color: palette.icon,
-            ),
-            constraints: const BoxConstraints.tightFor(width: 44, height: 44),
-          ),
-        ],
+        children: <Widget>[actions.first, const Spacer(), ...actions.skip(1)],
       ),
     );
   }

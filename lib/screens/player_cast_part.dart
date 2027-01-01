@@ -13,7 +13,9 @@ extension _PlayerScreenCast on _PlayerScreenState {
   }
 
   Future<void> _pickAndStartCast() async {
-    final DlnaDevice? device = await showCastDevicePicker(context);
+    final DlnaDevice? device = widget.castDevicePicker != null
+        ? await widget.castDevicePicker!(context)
+        : await showCastDevicePicker(context);
     if (device == null || !mounted) {
       return;
     }
@@ -35,7 +37,8 @@ extension _PlayerScreenCast on _PlayerScreenState {
       previous.dispose();
       _cast = null;
     } else {
-      // 只在首次投屏时记本地状态：换设备不能把「投屏前正在播放」覆盖成暂停。
+      // 只在首次投屏时记本地状态：换设备不能把「投屏前正在播放」覆盖成暂停，
+      // 也不能把原本挂着的一次性错误监听状态覆盖成 false。
       // 后台编译自动暂停时 state.playing 已是 false，但用户投屏前实际在播放，
       // 也要按“投屏前在播放”记录，停止投屏后才能恢复。
       final bool pausedForCompile =
@@ -44,8 +47,11 @@ extension _PlayerScreenCast on _PlayerScreenState {
           _srRuntime.isPausedForBackgroundCompile(player);
       _castLocalWasPlaying =
           (player?.state.playing ?? false) || pausedForCompile;
-      // 预加载的下一集在投屏期间用不上，留着还会被切集快路径提升成主画面。
-      _disposePreload();
+      _castHadOpenErrorSub = _cachedOpenErrorSub != null;
+      // 预加载的下一集与常驻待机槽在投屏期间用不上，留着还会被切集快路径提升成主画面；
+      // 同时取消本地流的一次性报错监听，防止投屏期间暂停态本地流断连触发恢复掐断投屏。
+      _cancelCachedOpenErrorSub();
+      _disposePreloadPool();
       _clearPrefetch();
     }
     // 先取消后台编译并暂停本地播放，避免手机 / 电脑和电视同时出声，
@@ -56,12 +62,18 @@ extension _PlayerScreenCast on _PlayerScreenState {
     try {
       await player?.pause();
     } catch (_) {}
-    final CastController controller = CastController();
+    final CastController controller =
+        widget.castControllerFactory?.call() ?? CastController();
     if (!mounted) {
       controller.dispose();
       return;
     }
     _cast = controller;
+    if (_cachedOpenErrorSub != null) {
+      _castHadOpenErrorSub = true;
+    }
+    _cancelCachedOpenErrorSub();
+    _disposePreloadPool();
     _rebuildForCast();
     final CastQueue queue = CastQueue(
       episodeCount: _episodeCount > 0 ? _episodeCount : _episode,
@@ -161,6 +173,8 @@ extension _PlayerScreenCast on _PlayerScreenState {
     // 设备停完之前 `_cast` 一直留着：这段时间本地进度不许写历史，
     // 本地播放入口也继续转给投屏会话。
     _cast = null;
+    final bool restoreOpenErrorSub = _castHadOpenErrorSub;
+    _castHadOpenErrorSub = false;
     // 等设备回话的这几秒里用户可能已经退出了播放页（dispose 里销毁过一次）。
     if (!controller.disposed) {
       controller.dispose();
@@ -190,16 +204,77 @@ extension _PlayerScreenCast on _PlayerScreenState {
     if (player == null) {
       return;
     }
+    final int episode = _episode;
+    final int bootToken = _bootToken;
+    // 同集接回本地：复位投屏前可能已触发过的微抢跑、片头预取与预加载失败标记，
+    // 并在进度和播停态就位后重新触发下一集预取与桌面预加载布防。
+    _preRollScheduler.reset();
+    _headPrefetchAttempted = false;
+    _preloadFailedEpisode = null;
+    bool staleResume() =>
+        !mounted ||
+        !identical(player, _player) ||
+        _cast != null ||
+        _bootToken != bootToken ||
+        _episode != episode;
+    if (last.position > Duration.zero) {
+      _lastKnownPosition = last.position;
+      _pendingSeekTarget = last.position;
+      _pendingSeekTargetAt = widget.environment.now();
+    }
+    bool resumeSettled = false;
+    if (restoreOpenErrorSub && !staleResume()) {
+      // 投屏期间屏蔽了本地流错误监听，确认仍为同一播放器且已退出投屏后，
+      // 于本地 seek/play 前恢复一次性监听，避免同集接回后断连/过期失去恢复能力；
+      // 恢复进度统一经 `_cencResumePosition` 取当前集跟踪的有效进度，
+      // 既防错误导致 position 归零丢失接回点，又保留用户主动拖回零点或新位置。
+      _attachOneShotOpenErrorSub(
+        player: player,
+        token: bootToken,
+        bundle: _bundle,
+        stream: _currentStream,
+        logTag: '投屏接回流出错',
+        resolveResumeFrom: () => _cencResumePosition(player),
+        resolvePlayWhenReady: () => resumeSettled
+            ? (player.state.playing ||
+                  _playing ||
+                  (_castLocalWasPlaying && player.state.completed))
+            : _castLocalWasPlaying,
+      );
+    }
     if (last.position > Duration.zero) {
       await player.seek(last.position);
+      if (staleResume()) {
+        return;
+      }
+      if ((player.state.position - last.position).abs() <=
+              _PlayerScreenState._cencSeekTargetTolerance &&
+          _pendingSeekTarget == last.position) {
+        _pendingSeekTarget = null;
+        _pendingSeekTargetAt = null;
+      }
     }
     if (_castLocalWasPlaying) {
       if (_superResolutionSupported) {
         await _srRuntime.resumeAfterBackgroundCompileCancel(player);
+        if (staleResume()) {
+          return;
+        }
         await _srRuntime.playUnlessBackgroundCompilePaused(player);
       } else {
         await player.play();
       }
+      if (staleResume()) {
+        return;
+      }
+    }
+    resumeSettled = true;
+    if (_isDesktopPlatform &&
+        _prefetchedEpisode == _episode + 1 &&
+        _isBundleFresh(_prefetchedBundle)) {
+      _maybePreloadNext(player.state.position);
+    } else {
+      unawaited(_prefetchNext());
     }
   }
 }

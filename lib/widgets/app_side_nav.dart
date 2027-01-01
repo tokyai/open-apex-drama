@@ -32,6 +32,10 @@ class AppSideNav extends StatelessWidget {
   static const double width = 178;
   static const double collapsedWidth = 76;
 
+  /// 实际占用宽度：左侧有安全区（横屏刘海）时背景延伸进去，条目区不变窄。
+  static double widthOf(BuildContext context, {required bool collapsed}) =>
+      (collapsed ? collapsedWidth : width) + MediaQuery.paddingOf(context).left;
+
   static const List<AppNavEntry> entries = <AppNavEntry>[
     AppNavEntry(
       label: '首页',
@@ -87,7 +91,7 @@ class AppSideNav extends StatelessWidget {
     return AnimatedContainer(
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
-          width: collapsed ? collapsedWidth : width,
+          width: widthOf(context, collapsed: collapsed),
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topLeft,
@@ -110,7 +114,9 @@ class AppSideNav extends StatelessWidget {
               ),
             ),
           ),
+          // 右侧安全区在窗口另一头，不归侧边栏让。
           child: SafeArea(
+            right: false,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -129,16 +135,25 @@ class AppSideNav extends StatelessWidget {
                         collapsed ? Alignment.center : Alignment.centerLeft,
                   ),
                 ),
-                for (final AppNavEntry entry in entries)
-                  _SideNavItem(
-                    entry: entry,
-                    selected: entry.tab == index,
-                    collapsed: collapsed,
-                    onTap: () => onChanged(entry.tab),
-                    focusNode: focusNodes?[entry.tab],
-                    onFocusChange: onNavFocusChange,
+                // 手机横屏只有四百来点高，放不下七项，超出时滚动。
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        for (final AppNavEntry entry in entries)
+                          _SideNavItem(
+                            entry: entry,
+                            selected: entry.tab == index,
+                            collapsed: collapsed,
+                            onTap: () => onChanged(entry.tab),
+                            focusNode: focusNodes?[entry.tab],
+                            onFocusChange: onNavFocusChange,
+                          ),
+                      ],
+                    ),
                   ),
-                const Spacer(),
+                ),
                 if (onToggleCollapse != null)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
