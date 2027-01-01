@@ -645,6 +645,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 当前这次竖向拖动已作废（见 [_voidActiveTouch]），下次按下时复位。
   bool _dragVoided = false;
+
+  /// 最近一次手指按下的全局纵坐标（PointerDown 时记录）。竖向拖动回调
+  /// 触发时已扣掉触摸 slop，不能拿它的 globalPosition 当起笔位置。
+  double _pointerDownGlobalDy = 0;
   StreamSubscription<VideoParams>? _videoParamsSub;
 
   /// 启动序号：每次 [_boot] 自增，异步返回后比对。重试连点 / 切集途中
@@ -5206,6 +5210,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return;
     }
     _dragVoided = false;
+    // 顶部系统手势保护区（issue #223）：全屏下拉通知栏从屏幕顶边起笔，
+    // 若不拦截，竖滑进入竞技场就会按位移改亮度/音量且系统收走触摸也不回滚。
+    // 按真实按下点判断并在起笔处作废，全程零数值写入，也不打断回弹动画。
+    if (topEdgeGestureGuarded(_pointerDownGlobalDy)) {
+      _dragVoided = true;
+      _adjustToken++;
+      _adjustDragging = false;
+      return;
+    }
     // 作废上一次未完成的提交/回弹，避免旧动画在松手后继续改集号。
     _swipeToken++;
     _swipeController.stop();
@@ -8291,6 +8304,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   // 桌面滚轮上下切集（与触摸上/下滑同语义：下滚 = 下一集）。
                   onPointerSignal: _handleWheelSignal,
                   onPointerDown: (PointerDownEvent event) {
+                    _pointerDownGlobalDy = event.position.dy;
                     _pointerStart = event.position;
                     _activePointers.add(event.pointer);
                     _miniPointerOutside = false;
@@ -9683,6 +9697,14 @@ int swipeCommitDirection({
 @visibleForTesting
 bool adjustZoneIsBrightness(double x, double width) =>
     width <= 0 || x < width / 2;
+
+/// 顶部系统手势保护区高度（逻辑像素，issue #223）：覆盖状态栏高度并留触摸余量。
+const double kTopEdgeGestureGuardExtent = 32;
+
+/// 手指按下点是否落在顶部系统手势保护区内（按屏幕全局纵坐标判断）。
+@visibleForTesting
+bool topEdgeGestureGuarded(double globalDy) =>
+    globalDy >= 0 && globalDy <= kTopEdgeGestureGuardExtent;
 
 /// 竖滑位移换算到 0..1：上滑（dy 为负）增大、下滑减小，整屏高位移
 /// 走满全值域；起点与结果都钳制在 0..1。
